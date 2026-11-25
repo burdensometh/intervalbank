@@ -1,0 +1,35 @@
+{
+  "format": "intervalbank-v1",
+  "rows": [
+    {
+      "key": "price/A",
+      "valid_from": 0,
+      "valid_through": 9,
+      "recorded_at": 100,
+      "value": {
+        "currency": "USD",
+        "amount": 10
+      },
+      "reason": "legacy-seed"
+    },
+    {
+      "key": "price/A",
+      "valid_from": 10,
+      "valid_through": 9223372036854775807,
+      "recorded_at": 100,
+      "value": {
+        "currency": "USD",
+        "amount": 12
+      },
+      "reason": "legacy-open-end"
+    },
+    {
+      "key": "status/B",
+      "valid_from": -5,
+      "valid_through": 5,
+      "recorded_at": 101,
+      "value": "active",
+      "reason": "legacy-inclusive-end"
+    }
+  ]
+}

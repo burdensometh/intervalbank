@@ -1,0 +1,4 @@
+/intervalbank
+/var/
+*.tmp
+*.test
