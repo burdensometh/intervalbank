@@ -37,6 +37,11 @@ type Command struct {
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
+	BranchName    string           `json:"branch_name,omitempty"`
+	BaseName      string           `json:"base_name,omitempty"`
+	LeftName      string           `json:"left_name,omitempty"`
+	RightName     string           `json:"right_name,omitempty"`
+	Resolutions   []WireResolution `json:"resolutions,omitempty"`
 }
 
 type Response struct {
@@ -110,6 +115,14 @@ func (e *Engine) Execute(command Command) (any, error) {
 		return e.ValidateState(), nil
 	case "workload":
 		return RunRepresentativeWorkload(command.Workload)
+	case "branch":
+		return e.SaveBranch(command.BranchName)
+	case "branches":
+		return e.ListBranches(), nil
+	case "plan_merge":
+		return e.PlanMerge(command.BaseName, command.LeftName, command.RightName)
+	case "merge":
+		return e.Merge(command.RequestID, command.RecordedAt, command.BaseName, command.LeftName, command.RightName, command.Resolutions, command.ExpectedSeq, command.Fault)
 	case "stats":
 		return e.Stats(), nil
 	case "catalog":

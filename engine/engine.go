@@ -15,6 +15,7 @@ import (
 type Engine struct {
 	directory string
 	database  *tx.Database
+	branches  *BranchRegistry
 }
 
 func Open(directory string) (*Engine, error) {
@@ -22,7 +23,7 @@ func Open(directory string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{directory: directory, database: database}, nil
+	return &Engine{directory: directory, database: database, branches: NewBranchRegistry()}, nil
 }
 
 func (e *Engine) Correct(request tx.GroupRequest) (tx.Result, error) {

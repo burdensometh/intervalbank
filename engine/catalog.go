@@ -29,6 +29,10 @@ func Catalog() []OperationSpec {
 		{Name: "export", Mutating: true, Required: []string{"path"}, Description: "write a portable digest-bound generation export"},
 		{Name: "journal", Description: "inspect prepared and committed durable frames"},
 		{Name: "workload", Description: "run indexed and exhaustive paths over a repeatable sparse history"},
+		{Name: "branch", Mutating: true, Required: []string{"branch_name"}, Description: "capture an in-session named snapshot of the current state"},
+		{Name: "branches", Description: "list captured branch snapshot names"},
+		{Name: "plan_merge", Required: []string{"base_name", "left_name", "right_name"}, Description: "three-way merge plan: auto-merge disjoint changes and list same-key conflicts"},
+		{Name: "merge", Mutating: true, Required: []string{"request_id", "recorded_at", "base_name", "left_name", "right_name"}, Description: "commit a three-way merge at one record time; unresolved conflicts have zero effect"},
 		{Name: "stats", Description: "report generation, rows, keys, requests, and audit root"},
 		{Name: "catalog", Description: "list protocol operations and required fields"},
 	}

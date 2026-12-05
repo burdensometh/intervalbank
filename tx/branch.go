@@ -74,44 +74,17 @@ func DiffBranch(base, branch BranchSnapshot) ([]BranchChange, error) {
 	return changes, nil
 }
 
-type MergeConflict struct {
-	Key       string            `json:"key"`
-	Valid     temporal.Interval `json:"valid"`
-	LeftName  string            `json:"left_name"`
-	RightName string            `json:"right_name"`
-	Reason    string            `json:"reason"`
-}
-
-// DetectBranchConflicts finds changed valid ranges shared by two descendants
-// of the same base. It does not choose a winner or synthesize corrections.
+// DetectBranchConflicts reports the atomic same-key intervals on which two
+// descendants of the same base both changed a projection. It only reports; it
+// never chooses a winner. The authoritative three-way merge with automatic
+// disjoint integration and explicit adjudication lives in PlanBranchMerge /
+// Database.MergeBranches.
 func DetectBranchConflicts(base, left, right BranchSnapshot) ([]MergeConflict, error) {
-	if left.Sequence < base.Sequence || right.Sequence < base.Sequence {
-		return nil, fmt.Errorf("branch sequence predates base")
-	}
-	leftChanges, err := DiffBranch(base, left)
+	plan, err := PlanBranchMerge(base, left, right)
 	if err != nil {
 		return nil, err
 	}
-	rightChanges, err := DiffBranch(base, right)
-	if err != nil {
-		return nil, err
-	}
-	var conflicts []MergeConflict
-	for _, l := range leftChanges {
-		for _, r := range rightChanges {
-			if l.Key != r.Key {
-				continue
-			}
-			for _, li := range l.Valid {
-				for _, ri := range r.Valid {
-					if intersection, ok := li.Intersection(ri); ok {
-						conflicts = append(conflicts, MergeConflict{Key: l.Key, Valid: intersection, LeftName: left.Name, RightName: right.Name, Reason: "both branches changed overlapping current projections"})
-					}
-				}
-			}
-		}
-	}
-	return conflicts, nil
+	return plan.Conflicts, nil
 }
 
 func currentRowsByKey(rows []temporal.Row) map[string][]temporal.Row {

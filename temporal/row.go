@@ -41,6 +41,10 @@ func MustValue(text string) Value {
 func (v Value) Equal(other Value) bool { return string(v.Raw) == string(other.Raw) }
 func (v Value) String() string         { return string(v.Raw) }
 
+func (v Value) Clone() Value {
+	return Value{Raw: append(json.RawMessage(nil), v.Raw...)}
+}
+
 func (v Value) MarshalJSON() ([]byte, error) {
 	if len(v.Raw) == 0 {
 		return []byte("null"), nil
@@ -110,6 +114,34 @@ type Row struct {
 	Reason      string            `json:"reason,omitempty"`
 	Parents     []string          `json:"parents,omitempty"`
 	Attributes  map[string]string `json:"attributes,omitempty"`
+	// BranchSource records which participant of a three-way merge supplied the
+	// segment represented by this row. Ordinary corrections leave it empty.
+	BranchSource *BranchSource `json:"branch_source,omitempty"`
+}
+
+// BranchSource explains which branch a merged row segment came from.
+type BranchSource struct {
+	Side MergeSide `json:"side"`
+	Name string    `json:"name"`
+}
+
+// MergeSide names a participant in a three-way merge.
+type MergeSide string
+
+const (
+	MergeSideBase  MergeSide = "base"
+	MergeSideLeft  MergeSide = "left"
+	MergeSideRight MergeSide = "right"
+	MergeSideBoth  MergeSide = "both"
+)
+
+func (s MergeSide) Valid() bool {
+	switch s {
+	case MergeSideBase, MergeSideLeft, MergeSideRight, MergeSideBoth:
+		return true
+	default:
+		return false
+	}
 }
 
 func (r Row) Validate() error {
@@ -142,6 +174,10 @@ func (r Row) Clone() Row {
 		for key, value := range r.Attributes {
 			out.Attributes[key] = value
 		}
+	}
+	if r.BranchSource != nil {
+		source := *r.BranchSource
+		out.BranchSource = &source
 	}
 	out.Value.Raw = append(json.RawMessage(nil), r.Value.Raw...)
 	return out

@@ -57,6 +57,14 @@ type Result struct {
 	Changes       []audit.Change `json:"changes"`
 	RowCount      int            `json:"row_count"`
 	Replayed      bool           `json:"replayed,omitempty"`
+	// Merge marks a receipt produced by a three-way branch merge. It is stored
+	// in the request registry so an idempotent replay can recognize the request
+	// kind; the full per-segment outcome is reconstructed on replay rather than
+	// nested in the durable receipt.
+	Merge bool `json:"merge,omitempty"`
+	// MergeResult is populated only on the in-memory value returned to the
+	// caller; it is never written to the registry or journal.
+	MergeResult *MergeResult `json:"-"`
 }
 
 func (r Result) Clone() Result {
@@ -67,6 +75,9 @@ func (r Result) Clone() Result {
 		out.Changes[idx].Closed = append([]string(nil), change.Closed...)
 		out.Changes[idx].Created = append([]string(nil), change.Created...)
 	}
+	// MergeResult is intentionally not cloned into durable copies: only the
+	// caller-facing return value carries it.
+	out.MergeResult = nil
 	return out
 }
 
