@@ -36,6 +36,7 @@ type Command struct {
 	RightRecorded int64            `json:"right_recorded_at,omitempty"`
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
+	Target        string           `json:"target,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
 }
 
@@ -104,6 +105,37 @@ func (e *Engine) Execute(command Command) (any, error) {
 		return e.LoadLegacyV1(command.Path, command.RequestID)
 	case "export":
 		return e.Export(command.Path)
+	case "export_v2", "export-v2", "v2_export":
+		if command.Path == "" {
+			return nil, fmt.Errorf("export_v2 requires path (bundle directory)")
+		}
+		return e.ExportV2(command.Path)
+	case "verify_v2", "verify_export_v2", "verify-v2":
+		if command.Path == "" {
+			return nil, fmt.Errorf("verify_v2 requires path (bundle directory)")
+		}
+		return e.VerifyExportV2(command.Path)
+	case "migrate_v1_to_v2", "migrate_export_v1_to_v2", "migrate_v1_v2", "migrate-v1":
+		if command.Path == "" || command.Target == "" {
+			return nil, fmt.Errorf("migrate_v1_to_v2 requires path (v1 export file) and target (v2 bundle directory)")
+		}
+		if err := RequireFile(command.Path); err != nil {
+			return nil, err
+		}
+		return e.MigrateExportV1ToV2(command.Path, command.Target)
+	case "migrate_legacy_v1_to_v2", "migrate_legacy_v1", "migrate-legacy-v1":
+		if command.Path == "" || command.Target == "" || command.RequestID == "" {
+			return nil, fmt.Errorf("migrate_legacy_v1_to_v2 requires path (legacy v1 file), target (v2 bundle directory), and request_id")
+		}
+		if err := RequireFile(command.Path); err != nil {
+			return nil, err
+		}
+		return e.MigrateLegacyV1RowsToV2(command.Path, command.Target, command.RequestID)
+	case "restore_v2", "restore_export_v2", "restore-v2", "load_v2":
+		if command.Path == "" || command.Target == "" {
+			return nil, fmt.Errorf("restore_v2 requires path (v2 bundle directory) and target (fresh database directory)")
+		}
+		return e.RestoreV2Bundle(command.Path, command.Target)
 	case "journal":
 		return e.Journal()
 	case "validate_state":

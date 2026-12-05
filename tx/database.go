@@ -197,14 +197,17 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, fmt.Errorf("legacy import requires an empty database")
 	}
 	rows = temporal.CloneRows(rows)
+	// The import digest commits to the decoded rows; the transaction identity
+	// derived from it is bound to every installed row so row identity checks
+	// agree with the single genesis receipt (the decoder's placeholder
+	// transaction label is replaced, not preserved).
+	transaction := transactionID(1, requestID, digest)
 	maxRecorded := rows[0].Recorded.From
 	changesByKey := make(map[string]*audit.Change)
 	for idx := range rows {
 		rows[idx].Sequence = 1
 		rows[idx].RequestID = requestID
-		if rows[idx].Transaction == "" {
-			rows[idx].Transaction = transactionID(1, requestID, digest)
-		}
+		rows[idx].Transaction = transaction
 		if rows[idx].Recorded.From > maxRecorded {
 			maxRecorded = rows[idx].Recorded.From
 		}
@@ -234,7 +237,6 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		sort.Strings(changesByKey[key].Created)
 		changes = append(changes, *changesByKey[key])
 	}
-	transaction := transactionID(1, requestID, digest)
 	receipt, err := audit.BuildReceipt(audit.GenesisRoot, 1, transaction, requestID, digest, maxRecorded, changes, len(rows), false)
 	if err != nil {
 		return Result{}, err
