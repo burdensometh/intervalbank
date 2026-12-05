@@ -12,6 +12,8 @@ Important operations are `correct`, `query`, `range`, `diff`, `history`, `verify
 
 The engine uses two independent read paths. Normal reads use the per-key interval index. `verify` and tests compare that path with an exhaustive evaluator which never asks the index for candidates. The journal supports deterministic interruptions after the durable prepare or commit marker; reopening applies only complete committed frames.
 
+`load_v1` installs the real v1 JSON envelope. On an empty bank it keeps the original sequence-one install; on a running bank it performs a resumable backfill that preserves each row's original valid interval and `recorded_at`, batches commits through the same prepare/commit journal and hash chain, and never overwrites committed authority at a shared double time point. Conflicts default to whole-import rejection (`conflict_policy:"reject"`) or can be handled per key (`conflict_policy:"skip_keys"` plus `key_policies`). Progress lives in durable import jobs: re-running after reopen or in a new process continues from committed batches, and the same file under a new import id is adopted by content digest so duplicate files and interleaved live writes never produce duplicate rows or break the audit chain.
+
 Production packages are deliberately separated by responsibility:
 
 - `temporal`: interval algebra, row identity, canonical values, and legacy formats.

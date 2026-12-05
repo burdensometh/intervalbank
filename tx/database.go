@@ -118,6 +118,7 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 	next := DurableState{
 		Format: checkpointFormat, Sequence: sequence, LastRecordedAt: request.RecordedAt,
 		Rows: working, Ledger: *ledger, Requests: cloneRequests(db.state.Requests),
+		LegacyImports: cloneLegacyImportJobs(db.state.LegacyImports),
 	}
 	next.Requests[request.RequestID] = RequestRecord{Digest: digest, Result: result.Clone()}
 	if err := validateState(next); err != nil {
@@ -197,14 +198,17 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, fmt.Errorf("legacy import requires an empty database")
 	}
 	rows = temporal.CloneRows(rows)
+	// The receipt transaction is the authoritative row identity; the codec's
+	// transaction argument is only a decode placeholder and must not survive
+	// into the snapshot (otherwise the consistency checker reports rows whose
+	// identity disagrees with their introducing receipt).
+	transaction := transactionID(1, requestID, digest)
 	maxRecorded := rows[0].Recorded.From
 	changesByKey := make(map[string]*audit.Change)
 	for idx := range rows {
 		rows[idx].Sequence = 1
 		rows[idx].RequestID = requestID
-		if rows[idx].Transaction == "" {
-			rows[idx].Transaction = transactionID(1, requestID, digest)
-		}
+		rows[idx].Transaction = transaction
 		if rows[idx].Recorded.From > maxRecorded {
 			maxRecorded = rows[idx].Recorded.From
 		}
@@ -234,7 +238,6 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		sort.Strings(changesByKey[key].Created)
 		changes = append(changes, *changesByKey[key])
 	}
-	transaction := transactionID(1, requestID, digest)
 	receipt, err := audit.BuildReceipt(audit.GenesisRoot, 1, transaction, requestID, digest, maxRecorded, changes, len(rows), false)
 	if err != nil {
 		return Result{}, err
@@ -244,7 +247,7 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, err
 	}
 	result := Result{Sequence: 1, Transaction: transaction, RequestID: requestID, RequestDigest: digest, RecordedAt: maxRecorded, AuditRoot: receipt.Root, Changes: changes, RowCount: len(rows)}
-	next := DurableState{Format: checkpointFormat, Sequence: 1, LastRecordedAt: maxRecorded, Rows: rows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}}}
+	next := DurableState{Format: checkpointFormat, Sequence: 1, LastRecordedAt: maxRecorded, Rows: rows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}}, LegacyImports: cloneLegacyImportJobs(db.state.LegacyImports)}
 	if err := validateState(next); err != nil {
 		return Result{}, err
 	}

@@ -59,7 +59,15 @@ func CheckConsistency(rows []temporal.Row, ledger *Ledger) ConsistencyReport {
 				if row.Sequence != receipt.Sequence || row.Transaction != receipt.Transaction || row.RequestID != receipt.RequestID {
 					report.add("created-row-identity", receipt.Sequence, id, receipt.RequestID, "row sequence, transaction, or request differs from its receipt")
 				}
-				if row.Recorded.From != receipt.RecordedAt && row.Sequence != 1 {
+				if receipt.Kind == ReceiptKindLegacyBackfill {
+					// A backfill deliberately preserves each legacy row's
+					// original recorded-from; the receipt time is the
+					// monotonic migration commit clock instead. The v1 shape
+					// only ever had an open recorded end.
+					if !row.Recorded.To.Infinite {
+						report.add("backfill-row-record-interval", receipt.Sequence, id, receipt.RequestID, "backfilled legacy row must keep an open recorded interval")
+					}
+				} else if row.Recorded.From != receipt.RecordedAt && row.Sequence != 1 {
 					report.add("created-row-record-time", receipt.Sequence, id, receipt.RequestID, "row recorded-from differs from receipt time")
 				}
 				if row.Key != change.Key || !row.Valid.Overlaps(temporal.Interval{From: change.ValidFrom, To: change.ValidTo}) && len(row.Parents) == 0 {

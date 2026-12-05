@@ -25,7 +25,7 @@ func Catalog() []OperationSpec {
 		{Name: "verify", Description: "run row, index, lineage, receipt, and reference checks"},
 		{Name: "checkpoint", Mutating: true, Description: "atomically write a durable state checkpoint"},
 		{Name: "reopen", Mutating: true, Description: "reload checkpoint and committed journal frames"},
-		{Name: "load_v1", Mutating: true, Required: []string{"path", "request_id"}, Description: "install a legacy v1 fact export into an empty bank"},
+		{Name: "load_v1", Mutating: true, Required: []string{"path", "request_id"}, Description: "install a legacy v1 export into an empty bank or resumably backfill old history into a running bank; supports conflict_policy reject|skip_keys, key_policies, import_id, batch_size, fault and max_batches"},
 		{Name: "export", Mutating: true, Required: []string{"path"}, Description: "write a portable digest-bound generation export"},
 		{Name: "journal", Description: "inspect prepared and committed durable frames"},
 		{Name: "workload", Description: "run indexed and exhaustive paths over a repeatable sparse history"},

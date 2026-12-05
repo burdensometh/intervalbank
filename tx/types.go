@@ -82,6 +82,10 @@ type DurableState struct {
 	Rows           []temporal.Row           `json:"rows"`
 	Ledger         audit.Ledger             `json:"ledger"`
 	Requests       map[string]RequestRecord `json:"requests"`
+	// LegacyImports records resumable v1 backfill jobs keyed by stable import
+	// identity. It travels inside every committed journal frame and checkpoint,
+	// so progress survives interruption and reopen without a sidecar file.
+	LegacyImports map[string]LegacyImportJob `json:"legacy_imports,omitempty"`
 }
 
 func (s DurableState) Clone() DurableState {
@@ -93,5 +97,6 @@ func (s DurableState) Clone() DurableState {
 		value.Result = value.Result.Clone()
 		out.Requests[key] = value
 	}
+	out.LegacyImports = cloneLegacyImportJobs(s.LegacyImports)
 	return out
 }

@@ -13,6 +13,15 @@ import (
 
 const GenesisRoot = "0000000000000000000000000000000000000000000000000000000000000000"
 
+// Receipt kinds distinguish ordinary grouped corrections (every created row
+// shares the commit record time) from migration commits that append legacy
+// history while preserving each source row's original record time.
+const (
+	ReceiptKindCommit         = "commit"
+	ReceiptKindLegacyBackfill = "legacy_v1_backfill"
+	ReceiptKindLegacyImport   = "legacy_v1_import"
+)
+
 type Change struct {
 	Key       string         `json:"key"`
 	Closed    []string       `json:"closed,omitempty"`
@@ -33,6 +42,19 @@ type Receipt struct {
 	Changes       []Change `json:"changes"`
 	RowCount      int      `json:"row_count"`
 	Noop          bool     `json:"noop,omitempty"`
+	Kind          string   `json:"kind,omitempty"`
+	ImportID      string   `json:"import_id,omitempty"`
+}
+
+// ReceiptOption attaches optional provenance to a receipt before its root is
+// computed, so the kind and import identity are committed into the hash chain.
+type ReceiptOption func(*Receipt)
+
+func WithReceiptKind(kind, importID string) ReceiptOption {
+	return func(receipt *Receipt) {
+		receipt.Kind = kind
+		receipt.ImportID = importID
+	}
 }
 
 type Ledger struct {
@@ -66,7 +88,7 @@ func (l *Ledger) LastSequence() uint64 {
 	return l.Receipts[len(l.Receipts)-1].Sequence
 }
 
-func BuildReceipt(previousRoot string, sequence uint64, transaction, requestID, requestDigest string, recordedAt int64, changes []Change, rowCount int, noop bool) (Receipt, error) {
+func BuildReceipt(previousRoot string, sequence uint64, transaction, requestID, requestDigest string, recordedAt int64, changes []Change, rowCount int, noop bool, options ...ReceiptOption) (Receipt, error) {
 	if previousRoot == "" {
 		previousRoot = GenesisRoot
 	}
@@ -87,6 +109,9 @@ func BuildReceipt(previousRoot string, sequence uint64, transaction, requestID, 
 		Sequence: sequence, Transaction: transaction, RequestID: requestID,
 		RequestDigest: requestDigest, RecordedAt: recordedAt, PreviousRoot: previousRoot,
 		Changes: copyChanges, RowCount: rowCount, Noop: noop,
+	}
+	for _, option := range options {
+		option(&receipt)
 	}
 	root, err := receiptRoot(receipt)
 	if err != nil {

@@ -37,6 +37,26 @@ type Command struct {
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
+
+	// load_v1 backfill options. The primary names are conflict_policy,
+	// key_policies, import_id, batch_size; the aliases accept the same
+	// caller vocabulary and are normalized in LoadV1OptionsFromCommand.
+	Conflict        string            `json:"conflict,omitempty"`
+	ConflictPolicy  string            `json:"conflict_policy,omitempty"`
+	OnConflict      string            `json:"on_conflict,omitempty"`
+	ConflictMode    string            `json:"conflict_mode,omitempty"`
+	KeyPolicies     map[string]string `json:"key_policies,omitempty"`
+	PerKeyPolicies  map[string]string `json:"per_key_policies,omitempty"`
+	KeyPolicy       map[string]string `json:"key_policy,omitempty"`
+	PerKey          map[string]string `json:"per_key,omitempty"`
+	ImportID        string            `json:"import_id,omitempty"`
+	JobID           string            `json:"job_id,omitempty"`
+	BatchSize       int               `json:"batch_size,omitempty"`
+	ChunkSize       int               `json:"chunk_size,omitempty"`
+	BatchRows       int               `json:"batch_rows,omitempty"`
+	FaultBatch      int               `json:"fault_batch,omitempty"`
+	FaultAfterBatch int               `json:"fault_after_batch,omitempty"`
+	MaxBatches      int               `json:"max_batches,omitempty"`
 }
 
 type Response struct {
@@ -101,7 +121,19 @@ func (e *Engine) Execute(command Command) (any, error) {
 		if err := RequireFile(command.Path); err != nil {
 			return nil, err
 		}
-		return e.LoadLegacyV1(command.Path, command.RequestID)
+		options := LoadV1OptionsFromCommand(command)
+		// The bare original command shape on an empty bank (or a replay of a
+		// request already installed by the sequence-one legacy path) keeps
+		// returning the historical tx.Result receipt exactly. Running banks
+		// and any new backfill options take the resumable BackfillReport.
+		if options.PlainLegacyShape() {
+			state := e.database.DurableState()
+			_, requestKnown := state.Requests[options.RequestID]
+			if (state.Sequence == 0 && len(state.Rows) == 0) || requestKnown {
+				return e.LoadLegacyV1(command.Path, command.RequestID)
+			}
+		}
+		return e.LoadV1(options)
 	case "export":
 		return e.Export(command.Path)
 	case "journal":
