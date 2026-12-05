@@ -1,5 +1,8 @@
 {"op":"correct","request_id":"seed-price","recorded_at":100,"corrections":[{"key":"price/A","valid_from":0,"valid_to":100,"value":{"currency":"USD","amount":10},"reason":"initial contract"}]}
 {"op":"correct","request_id":"correct-price","recorded_at":200,"corrections":[{"key":"price/A","valid_from":20,"valid_to":40,"value":{"currency":"USD","amount":8},"reason":"late rebate"}]}
+{"op":"history","key":"price/A"}
+{"op":"correct","request_id":"guarded-rebate","recorded_at":300,"corrections":[{"key":"price/B","valid_from":0,"valid_to":100,"value":{"currency":"USD","amount":5},"reason":"checked new contract","precondition":{"expect_missing":true}}]}
+{"op":"correct","request_id":"stale-rebate","recorded_at":400,"corrections":[{"key":"price/A","valid_from":20,"valid_to":40,"value":{"currency":"USD","amount":6},"precondition":{"expected_row_id":"stale-identity"}}]}
 {"op":"query","key":"price/A","valid_at":30,"recorded_at":150}
 {"op":"query","key":"price/A","valid_at":30,"recorded_at":250}
 {"op":"diff","key":"price/A","valid_at":30,"left_recorded_at":150,"right_recorded_at":250}

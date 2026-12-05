@@ -11,7 +11,7 @@ type OperationSpec struct {
 
 func Catalog() []OperationSpec {
 	operations := []OperationSpec{
-		{Name: "correct", Mutating: true, Required: []string{"request_id", "recorded_at", "corrections"}, Description: "atomically apply one correction per key"},
+		{Name: "correct", Mutating: true, Required: []string{"request_id", "recorded_at", "corrections"}, Description: "atomically apply one correction per key, with optional row-identity or absence preconditions"},
 		{Name: "query", Required: []string{"key", "valid_at", "recorded_at"}, Description: "read one bitemporal point through the index"},
 		{Name: "query_reference", Required: []string{"key", "valid_at", "recorded_at"}, Description: "read one point by exhaustive row evaluation"},
 		{Name: "range", Required: []string{"key", "valid_from", "recorded_at"}, Description: "read visible valid-time segments"},

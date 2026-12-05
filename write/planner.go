@@ -9,12 +9,13 @@ import (
 )
 
 type Correction struct {
-	Key        string            `json:"key"`
-	Valid      temporal.Interval `json:"valid"`
-	Value      temporal.Value    `json:"value"`
-	Tombstone  bool              `json:"tombstone,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	Attributes map[string]string `json:"attributes,omitempty"`
+	Key          string            `json:"key"`
+	Valid        temporal.Interval `json:"valid"`
+	Value        temporal.Value    `json:"value"`
+	Tombstone    bool              `json:"tombstone,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Attributes   map[string]string `json:"attributes,omitempty"`
+	Precondition Precondition      `json:"precondition,omitempty"`
 }
 
 func NewCorrection(key string, from int64, to temporal.Bound, raw json.RawMessage, reason string) (Correction, error) {
@@ -41,6 +42,9 @@ func (c Correction) Validate() error {
 	}
 	if len(c.Value.Raw) == 0 {
 		return fmt.Errorf("correction value is required; use JSON null explicitly")
+	}
+	if err := c.Precondition.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

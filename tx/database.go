@@ -86,6 +86,12 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 	if db.state.Sequence > 0 && request.RecordedAt <= db.state.LastRecordedAt {
 		return Result{}, fmt.Errorf("recorded_at %d must be greater than last commit time %d", request.RecordedAt, db.state.LastRecordedAt)
 	}
+	// Every guard in the group is judged against this one committed view while
+	// the write lock is held. A failure aborts before any journal frame, so the
+	// group has no business effect and no sequence is consumed.
+	if err := write.CheckPreconditions(db.state.Rows, request.Corrections); err != nil {
+		return Result{}, err
+	}
 	sequence := db.state.Sequence + 1
 	transaction := transactionID(sequence, request.RequestID, digest)
 	working := temporal.CloneRows(db.state.Rows)

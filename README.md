@@ -1,6 +1,6 @@
 # IntervalBank
 
-IntervalBank is a compact Go bitemporal relation engine. Each fact has an independent business-valid interval and database-record interval. Retroactive corrections split intersecting current rows while keeping the view that an earlier reader observed. A grouped correction publishes several keys at one record time and one commit sequence. An append-only prepare/commit journal, checkpoints, request idempotency, and a hash-chained audit ledger make interrupted operations reproducible.
+IntervalBank is a compact Go bitemporal relation engine. Each fact has an independent business-valid interval and database-record interval. Retroactive corrections split intersecting current rows while keeping the view that an earlier reader observed. A grouped correction publishes several keys at one record time and one commit sequence. Corrections may carry optional preconditions — an expected current row identity or an expected absence — judged against one committed snapshot; a failed guard rejects the whole group before journaling and reports the conflicting key. An append-only prepare/commit journal, checkpoints, request idempotency, and a hash-chained audit ledger make interrupted operations reproducible.
 
 The executable consumes one JSON object per line and emits one JSON receipt per line:
 

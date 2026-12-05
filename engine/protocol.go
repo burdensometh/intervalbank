@@ -12,13 +12,21 @@ import (
 )
 
 type WireCorrection struct {
-	Key        string            `json:"key"`
-	ValidFrom  int64             `json:"valid_from"`
-	ValidTo    *int64            `json:"valid_to,omitempty"`
-	Value      json.RawMessage   `json:"value"`
-	Tombstone  bool              `json:"tombstone,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	Attributes map[string]string `json:"attributes,omitempty"`
+	Key          string            `json:"key"`
+	ValidFrom    int64             `json:"valid_from"`
+	ValidTo      *int64            `json:"valid_to,omitempty"`
+	Value        json.RawMessage   `json:"value"`
+	Tombstone    bool              `json:"tombstone,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Attributes   map[string]string `json:"attributes,omitempty"`
+	Precondition *WirePrecondition `json:"precondition,omitempty"`
+}
+
+// WirePrecondition is the on-wire guard shape. At most one expectation may be
+// supplied; both being present is rejected as a malformed request.
+type WirePrecondition struct {
+	ExpectedRowID string `json:"expected_row_id,omitempty"`
+	ExpectMissing bool   `json:"expect_missing,omitempty"`
 }
 
 type Command struct {
@@ -53,6 +61,17 @@ func (e *Engine) Execute(command Command) (any, error) {
 			correction, err := MakeCorrection(wire.Key, wire.ValidFrom, wire.ValidTo, wire.Value, wire.Tombstone, wire.Reason, wire.Attributes)
 			if err != nil {
 				return nil, fmt.Errorf("correction %d: %w", idx, err)
+			}
+			if wire.Precondition != nil {
+				correction.Precondition = write.Precondition{
+					ExpectedRowID: wire.Precondition.ExpectedRowID,
+					ExpectMissing: wire.Precondition.ExpectMissing,
+				}
+				if correction.Precondition.HasConditions() {
+					if err := correction.Precondition.Validate(); err != nil {
+						return nil, fmt.Errorf("correction %d: %w", idx, err)
+					}
+				}
 			}
 			corrections = append(corrections, correction)
 		}
