@@ -18,6 +18,8 @@ func Catalog() []OperationSpec {
 		{Name: "timeline", Required: []string{"key", "recorded_at"}, Description: "return a canonical piecewise valid-time projection"},
 		{Name: "diff", Required: []string{"key", "valid_at", "left_recorded_at", "right_recorded_at"}, Description: "compare one valid instant across two known times"},
 		{Name: "diff_range", Required: []string{"key", "valid_from", "left_recorded_at", "right_recorded_at"}, Description: "compare a valid range across two known times"},
+		{Name: "join", Required: []string{"left_key", "right_key", "valid_at", "recorded_at", "join"}, Description: "join two keys at one valid and one recorded instant with inner or left semantics"},
+		{Name: "join_range", Required: []string{"left_key", "right_key", "valid_from", "recorded_at", "join"}, Description: "range-join two keys at one recorded instant with inner or left semantics"},
 		{Name: "history", Required: []string{"key"}, Description: "list all stored row versions"},
 		{Name: "changes", Required: []string{"key"}, Description: "list audit changes for one key"},
 		{Name: "explain", Required: []string{"row_id"}, Description: "follow correction parent rows"},

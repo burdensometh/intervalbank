@@ -74,6 +74,18 @@ func (e *Engine) CompareRange(key string, valid temporal.Interval, leftAt, right
 	return query.CompareRange(e.database.Snapshot(), key, valid, leftAt, rightAt)
 }
 
+// JoinAt joins two keys at one shared valid instant and one shared recorded
+// instant, returning segments plus generation and provenance evidence.
+func (e *Engine) JoinAt(leftKey, rightKey string, validAt, recordedAt int64, semantics query.JoinSemantics) (query.JoinOutput, error) {
+	return query.JoinAt(e.database.Snapshot(), leftKey, rightKey, validAt, recordedAt, semantics)
+}
+
+// JoinRange joins two keys over one shared valid range at one shared recorded
+// instant, chosen inner or left semantics.
+func (e *Engine) JoinRange(leftKey, rightKey string, valid temporal.Interval, recordedAt int64, semantics query.JoinSemantics) (query.JoinOutput, error) {
+	return query.JoinRange(e.database.Snapshot(), leftKey, rightKey, valid, recordedAt, semantics)
+}
+
 func (e *Engine) Proof(rowID string) (audit.RowProof, error) {
 	snapshot := e.database.Snapshot()
 	return audit.ProveRow(snapshot.Rows, snapshot.Ledger, rowID)

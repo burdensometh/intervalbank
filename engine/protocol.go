@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"intervalbank/query"
 	"intervalbank/tx"
 	"intervalbank/write"
 )
@@ -34,6 +35,9 @@ type Command struct {
 	ValidTo       *int64           `json:"valid_to,omitempty"`
 	LeftRecorded  int64            `json:"left_recorded_at,omitempty"`
 	RightRecorded int64            `json:"right_recorded_at,omitempty"`
+	LeftKey       string           `json:"left_key,omitempty"`
+	RightKey      string           `json:"right_key,omitempty"`
+	Join          string           `json:"join,omitempty"`
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
@@ -84,6 +88,22 @@ func (e *Engine) Execute(command Command) (any, error) {
 			return nil, err
 		}
 		return e.CompareRange(command.Key, interval, command.LeftRecorded, command.RightRecorded)
+	case "join":
+		semantics, err := query.ParseJoinSemantics(command.Join)
+		if err != nil {
+			return nil, err
+		}
+		return e.JoinAt(command.LeftKey, command.RightKey, command.ValidAt, command.RecordedAt, semantics)
+	case "join_range":
+		semantics, err := query.ParseJoinSemantics(command.Join)
+		if err != nil {
+			return nil, err
+		}
+		interval, err := ParseInterval(command.ValidFrom, command.ValidTo)
+		if err != nil {
+			return nil, err
+		}
+		return e.JoinRange(command.LeftKey, command.RightKey, interval, command.RecordedAt, semantics)
 	case "explain":
 		return e.Explain(command.RowID)
 	case "proof":
