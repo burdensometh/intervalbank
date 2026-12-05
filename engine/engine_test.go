@@ -130,12 +130,36 @@ func TestLegacyFixtureAndSmallWorkload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bank.LoadLegacyV1(fixture, "legacy"); err != nil {
+	importResult, err := bank.LoadLegacyV1(fixture, "legacy", tx.FaultNone)
+	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := bank.Query("price/A", 10, 100)
 	if err != nil || !result.Found || result.Row.Value.String() != `{"amount":12,"currency":"USD"}` {
 		t.Fatalf("legacy boundary result %#v err=%v", result, err)
+	}
+	// The original known time (100) must already return a non-genesis root,
+	// and every legacy row must carry a verifiable import proof.
+	if result.AuditRoot == audit.GenesisRoot {
+		t.Fatalf("legacy view at recorded=100 still reports the genesis root")
+	}
+	if len(importResult.ImportedReceipts) != 2 ||
+		importResult.ImportedReceipts[0].RecordedAt != 100 ||
+		importResult.ImportedReceipts[1].RecordedAt != 101 {
+		t.Fatalf("import did not preserve per-row known times: %#v", importResult.ImportedReceipts)
+	}
+	history := bank.History("")
+	for _, row := range history {
+		proof, err := bank.Proof(row.ID)
+		if err != nil {
+			t.Fatalf("legacy row %s has no import proof: %v", row.ID, err)
+		}
+		if err := audit.VerifyRowProof(proof, history); err != nil {
+			t.Fatalf("legacy row %s proof does not verify: %v", row.ID, err)
+		}
+	}
+	if report := bank.Verify(); !report.Healthy {
+		t.Fatalf("verification failed after legacy import: %#v", report.Problems)
 	}
 	workload, err := RunRepresentativeWorkload(WorkloadConfig{Keys: 4, Revisions: 3, Queries: 50, ValidWidth: 100})
 	if err != nil {

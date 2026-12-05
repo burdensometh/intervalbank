@@ -142,7 +142,7 @@ func (e *Engine) Checkpoint() (map[string]any, error) {
 
 func (e *Engine) Reopen() error { return e.database.Reload() }
 
-func (e *Engine) LoadLegacyV1(path, requestID string) (tx.Result, error) {
+func (e *Engine) LoadLegacyV1(path, requestID string, fault tx.FaultPoint) (tx.Result, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return tx.Result{}, err
@@ -152,7 +152,7 @@ func (e *Engine) LoadLegacyV1(path, requestID string) (tx.Result, error) {
 	if err != nil {
 		return tx.Result{}, err
 	}
-	return e.database.InstallLegacy(requestID, rows)
+	return e.database.InstallLegacy(requestID, rows, fault)
 }
 
 func (e *Engine) Explain(rowID string) ([]temporal.Row, error) {

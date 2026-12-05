@@ -101,7 +101,7 @@ func (e *Engine) Execute(command Command) (any, error) {
 		if err := RequireFile(command.Path); err != nil {
 			return nil, err
 		}
-		return e.LoadLegacyV1(command.Path, command.RequestID)
+		return e.LoadLegacyV1(command.Path, command.RequestID, command.Fault)
 	case "export":
 		return e.Export(command.Path)
 	case "journal":

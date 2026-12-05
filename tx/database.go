@@ -36,11 +36,42 @@ func Open(directory string) (*Database, error) {
 		return nil, err
 	}
 	for _, frame := range frames {
-		if frame.Sequence != state.Sequence+1 {
-			return nil, fmt.Errorf("journal recovery expected sequence %d, found %d", state.Sequence+1, frame.Sequence)
-		}
 		if frame.State == nil || frame.Result == nil {
 			return nil, fmt.Errorf("committed frame %d is incomplete", frame.Sequence)
+		}
+		// Ordinary frames add exactly one receipt. A legacy import frame adds
+		// several contiguous receipts (one per original v1 record time), so the
+		// frame sequence may jump; the ledger must still extend ours without a
+		// gap and continue from the root we already hold.
+		if frame.Sequence <= state.Sequence {
+			return nil, fmt.Errorf("journal recovery frame sequence %d does not follow %d", frame.Sequence, state.Sequence)
+		}
+		if frame.State.Sequence != frame.Sequence || frame.State.Ledger.LastSequence() != frame.Sequence {
+			return nil, fmt.Errorf("journal frame %d state is not bound to its sequence", frame.Sequence)
+		}
+		incoming := frame.State.Ledger.Receipts
+		if uint64(len(incoming)) < frame.Sequence {
+			return nil, fmt.Errorf("journal frame %d ledger is missing receipts", frame.Sequence)
+		}
+		block := incoming[state.Ledger.LastSequence():]
+		expectedSequence := state.Ledger.LastSequence()
+		previousRoot := state.Ledger.Root()
+		for _, receipt := range block {
+			expectedSequence++
+			if receipt.Sequence != expectedSequence || receipt.PreviousRoot != previousRoot {
+				return nil, fmt.Errorf("journal frame %d breaks the receipt chain at sequence %d", frame.Sequence, expectedSequence)
+			}
+			expected, err := audit.ReceiptRootOf(receipt)
+			if err != nil {
+				return nil, err
+			}
+			if expected != receipt.Root {
+				return nil, fmt.Errorf("journal frame %d receipt %d has invalid root", frame.Sequence, receipt.Sequence)
+			}
+			previousRoot = receipt.Root
+		}
+		if expectedSequence != frame.Sequence {
+			return nil, fmt.Errorf("journal frame %d does not complete the receipt chain", frame.Sequence)
 		}
 		state = frame.State.Clone()
 	}
@@ -170,11 +201,22 @@ func (db *Database) Checkpoint() (string, error) {
 }
 
 // InstallLegacy installs rows decoded by the real v1 codec into an empty
-// database. The original recorded-from instants remain on the rows; the
-// migration itself becomes sequence one and establishes the first audit root.
-func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result, error) {
+// database.
+//
+// Every legacy row keeps the recorded-from instant it carried in v1. Rows are
+// grouped by that instant and each group becomes its own audit receipt stamped
+// with the same recorded time, so a reader at any historical record instant
+// gets a non-genesis root that already proves the facts visible then. All
+// receipts are appended in one prepare/commit frame: an interruption leaves
+// nothing behind, and replaying the same request_id after reopen completes the
+// import without creating any additional effect. Later corrections simply
+// extend the resulting receipt chain.
+func (db *Database) InstallLegacy(requestID string, rows []temporal.Row, fault FaultPoint) (Result, error) {
 	if requestID == "" || len(rows) == 0 {
 		return Result{}, fmt.Errorf("legacy import needs request identity and rows")
+	}
+	if fault != FaultNone && fault != FaultAfterPrepare && fault != FaultAfterCommitMarker {
+		return Result{}, fmt.Errorf("unknown fault point %q", fault)
 	}
 	digest, err := audit.RequestDigest(struct {
 		RequestID string         `json:"request_id"`
@@ -197,65 +239,119 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, fmt.Errorf("legacy import requires an empty database")
 	}
 	rows = temporal.CloneRows(rows)
-	maxRecorded := rows[0].Recorded.From
-	changesByKey := make(map[string]*audit.Change)
-	for idx := range rows {
-		rows[idx].Sequence = 1
-		rows[idx].RequestID = requestID
-		if rows[idx].Transaction == "" {
-			rows[idx].Transaction = transactionID(1, requestID, digest)
+
+	// Group legacy facts by their original known record time and process the
+	// groups in ascending time order so receipts describe a strict history.
+	times := make([]int64, 0)
+	rowsByTime := make(map[int64][]temporal.Row)
+	for _, row := range rows {
+		if _, seen := rowsByTime[row.Recorded.From]; !seen {
+			times = append(times, row.Recorded.From)
 		}
-		if rows[idx].Recorded.From > maxRecorded {
-			maxRecorded = rows[idx].Recorded.From
-		}
-		change := changesByKey[rows[idx].Key]
-		if change == nil {
-			change = &audit.Change{Key: rows[idx].Key, ValidFrom: rows[idx].Valid.From, ValidTo: rows[idx].Valid.To, Reason: "legacy-v1-import"}
-			changesByKey[rows[idx].Key] = change
-		}
-		change.Created = append(change.Created, rows[idx].ID)
-		if rows[idx].Valid.From < change.ValidFrom {
-			change.ValidFrom = rows[idx].Valid.From
-		}
-		if rows[idx].Valid.To.Compare(change.ValidTo) > 0 {
-			change.ValidTo = rows[idx].Valid.To
-		}
+		rowsByTime[row.Recorded.From] = append(rowsByTime[row.Recorded.From], row)
 	}
-	if err := write.ValidateRows(rows); err != nil {
-		return Result{}, err
-	}
-	keys := make([]string, 0, len(changesByKey))
-	for key := range changesByKey {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	changes := make([]audit.Change, 0, len(keys))
-	for _, key := range keys {
-		sort.Strings(changesByKey[key].Created)
-		changes = append(changes, *changesByKey[key])
-	}
-	transaction := transactionID(1, requestID, digest)
-	receipt, err := audit.BuildReceipt(audit.GenesisRoot, 1, transaction, requestID, digest, maxRecorded, changes, len(rows), false)
-	if err != nil {
-		return Result{}, err
-	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+
 	ledger := audit.NewLedger()
-	if err := ledger.Append(receipt); err != nil {
+	receipts := make([]audit.Receipt, 0, len(times))
+	changesByTime := make(map[int64][]audit.Change)
+	sequence := uint64(0)
+	maxRecorded := rows[0].Recorded.From
+	for _, recordedAt := range times {
+		sequence++
+		transaction := transactionID(sequence, requestID, digest)
+		groupRows := rowsByTime[recordedAt]
+		temporal.SortRows(groupRows)
+
+		// Rows are re-sequenced onto the receipt that introduces them while
+		// keeping their v1 recorded-from and their stable row identity.
+		for idx := range groupRows {
+			groupRows[idx].Sequence = sequence
+			groupRows[idx].Transaction = transaction
+			groupRows[idx].RequestID = requestID
+		}
+
+		changeMap := make(map[string]*audit.Change)
+		for _, row := range groupRows {
+			change := changeMap[row.Key]
+			if change == nil {
+				change = &audit.Change{Key: row.Key, ValidFrom: row.Valid.From, ValidTo: row.Valid.To, Reason: "legacy-v1-import"}
+				changeMap[row.Key] = change
+			}
+			change.Created = append(change.Created, row.ID)
+			if row.Valid.From < change.ValidFrom {
+				change.ValidFrom = row.Valid.From
+			}
+			if row.Valid.To.Compare(change.ValidTo) > 0 {
+				change.ValidTo = row.Valid.To
+			}
+		}
+		keys := make([]string, 0, len(changeMap))
+		for key := range changeMap {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		changes := make([]audit.Change, 0, len(keys))
+		for _, key := range keys {
+			sort.Strings(changeMap[key].Created)
+			changes = append(changes, *changeMap[key])
+		}
+		changesByTime[recordedAt] = changes
+
+		// The receipt root is also the running ledger root; it binds this
+		// group's rows to every earlier import group.
+		receipt, err := audit.BuildReceipt(ledger.Root(), sequence, transaction, requestID, digest, recordedAt, changes, len(rows), false)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := ledger.Append(receipt); err != nil {
+			return Result{}, err
+		}
+		receipts = append(receipts, receipt)
+		if recordedAt > maxRecorded {
+			maxRecorded = recordedAt
+		}
+	}
+
+	// Rebuild the row slice in the canonical order from the ordered groups.
+	orderedRows := make([]temporal.Row, 0, len(rows))
+	for _, recordedAt := range times {
+		orderedRows = append(orderedRows, rowsByTime[recordedAt]...)
+	}
+	temporal.SortRows(orderedRows)
+	if err := write.ValidateRows(orderedRows); err != nil {
 		return Result{}, err
 	}
-	result := Result{Sequence: 1, Transaction: transaction, RequestID: requestID, RequestDigest: digest, RecordedAt: maxRecorded, AuditRoot: receipt.Root, Changes: changes, RowCount: len(rows)}
-	next := DurableState{Format: checkpointFormat, Sequence: 1, LastRecordedAt: maxRecorded, Rows: rows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}}}
+
+	lastReceipt := receipts[len(receipts)-1]
+	result := Result{
+		Sequence: sequence, Transaction: lastReceipt.Transaction, RequestID: requestID,
+		RequestDigest: digest, RecordedAt: maxRecorded, AuditRoot: lastReceipt.Root,
+		Changes: changesByTime[maxRecorded], RowCount: len(orderedRows), ImportedReceipts: receipts,
+	}
+	next := DurableState{
+		Format: checkpointFormat, Sequence: sequence, LastRecordedAt: maxRecorded,
+		Rows: orderedRows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}},
+	}
 	if err := validateState(next); err != nil {
 		return Result{}, err
 	}
-	prepareHash, err := db.journal.appendPrepare(transaction, 1, next, result)
+	// One frame covers the whole import: recovery either applies every import
+	// receipt together or none of them.
+	prepareHash, err := db.journal.appendPrepare(lastReceipt.Transaction, sequence, next, result)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := db.journal.appendCommit(transaction, 1, prepareHash); err != nil {
+	if fault == FaultAfterPrepare {
+		return Result{}, fmt.Errorf("injected interruption at %s", fault)
+	}
+	if err := db.journal.appendCommit(lastReceipt.Transaction, sequence, prepareHash); err != nil {
 		return Result{}, err
 	}
-	idx, err := index.Build(rows, 1)
+	if fault == FaultAfterCommitMarker {
+		return Result{}, fmt.Errorf("injected interruption at %s", fault)
+	}
+	idx, err := index.Build(orderedRows, sequence)
 	if err != nil {
 		return Result{}, err
 	}

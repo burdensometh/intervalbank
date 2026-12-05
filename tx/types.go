@@ -56,7 +56,12 @@ type Result struct {
 	AuditRoot     string         `json:"audit_root"`
 	Changes       []audit.Change `json:"changes"`
 	RowCount      int            `json:"row_count"`
-	Replayed      bool           `json:"replayed,omitempty"`
+	// ImportedReceipts is populated only by a legacy v1 import, which may
+	// publish several receipts in one atomic frame (one per original v1
+	// record time). A normal commit produces exactly one receipt represented
+	// by the top-level fields.
+	ImportedReceipts []audit.Receipt `json:"imported_receipts,omitempty"`
+	Replayed         bool            `json:"replayed,omitempty"`
 }
 
 func (r Result) Clone() Result {
@@ -66,6 +71,25 @@ func (r Result) Clone() Result {
 		out.Changes[idx] = change
 		out.Changes[idx].Closed = append([]string(nil), change.Closed...)
 		out.Changes[idx].Created = append([]string(nil), change.Created...)
+	}
+	if r.ImportedReceipts != nil {
+		out.ImportedReceipts = make([]audit.Receipt, len(r.ImportedReceipts))
+		for idx, receipt := range r.ImportedReceipts {
+			out.ImportedReceipts[idx] = cloneReceiptValue(receipt)
+		}
+	}
+	return out
+}
+
+func cloneReceiptValue(receipt audit.Receipt) audit.Receipt {
+	out := receipt
+	if receipt.Changes != nil {
+		out.Changes = make([]audit.Change, len(receipt.Changes))
+		for idx, change := range receipt.Changes {
+			out.Changes[idx] = change
+			out.Changes[idx].Closed = append([]string(nil), change.Closed...)
+			out.Changes[idx].Created = append([]string(nil), change.Created...)
+		}
 	}
 	return out
 }

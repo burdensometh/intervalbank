@@ -59,7 +59,7 @@ func CheckConsistency(rows []temporal.Row, ledger *Ledger) ConsistencyReport {
 				if row.Sequence != receipt.Sequence || row.Transaction != receipt.Transaction || row.RequestID != receipt.RequestID {
 					report.add("created-row-identity", receipt.Sequence, id, receipt.RequestID, "row sequence, transaction, or request differs from its receipt")
 				}
-				if row.Recorded.From != receipt.RecordedAt && row.Sequence != 1 {
+				if row.Recorded.From != receipt.RecordedAt {
 					report.add("created-row-record-time", receipt.Sequence, id, receipt.RequestID, "row recorded-from differs from receipt time")
 				}
 				if row.Key != change.Key || !row.Valid.Overlaps(temporal.Interval{From: change.ValidFrom, To: change.ValidTo}) && len(row.Parents) == 0 {

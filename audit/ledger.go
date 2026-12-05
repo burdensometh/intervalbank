@@ -185,6 +185,12 @@ func receiptRoot(receipt Receipt) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// ReceiptRootOf recomputes the hash chain root of a single receipt. It lets
+// recovery code verify a frame's receipts without first appending them.
+func ReceiptRootOf(receipt Receipt) (string, error) {
+	return receiptRoot(receipt)
+}
+
 func RequestDigest(value any) (string, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
