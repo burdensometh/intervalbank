@@ -75,8 +75,8 @@ func BuildReceipt(previousRoot string, sequence uint64, transaction, requestID, 
 	}
 	copyChanges := cloneChanges(changes)
 	sort.Slice(copyChanges, func(i, j int) bool {
-		if copyChanges[i].Key != copyChanges[j].Key {
-			return copyChanges[i].Key < copyChanges[j].Key
+		if comparison := temporal.CompareEncodedKeys(copyChanges[i].Key, copyChanges[j].Key); comparison != 0 {
+			return comparison < 0
 		}
 		if copyChanges[i].ValidFrom != copyChanges[j].ValidFrom {
 			return copyChanges[i].ValidFrom < copyChanges[j].ValidFrom
@@ -140,6 +140,38 @@ func (l *Ledger) ReceiptAt(sequence uint64) (Receipt, bool) {
 		return Receipt{}, false
 	}
 	return cloneReceipt(l.Receipts[sequence-1]), true
+}
+
+// RechainLedger recomputes the hash chain after an in-place key migration.
+// Migrated receipts commit to the canonical binary-safe key encoding; their
+// changes are re-sorted by raw key bytes and every root (and PreviousRoot
+// link) is derived again from the genesis root. The number and sequence of
+// receipts is unchanged.
+func RechainLedger(l *Ledger) error {
+	if l == nil {
+		return fmt.Errorf("ledger is nil")
+	}
+	previous := GenesisRoot
+	for idx := range l.Receipts {
+		receipt := &l.Receipts[idx]
+		sort.SliceStable(receipt.Changes, func(i, j int) bool {
+			if comparison := temporal.CompareEncodedKeys(receipt.Changes[i].Key, receipt.Changes[j].Key); comparison != 0 {
+				return comparison < 0
+			}
+			if receipt.Changes[i].ValidFrom != receipt.Changes[j].ValidFrom {
+				return receipt.Changes[i].ValidFrom < receipt.Changes[j].ValidFrom
+			}
+			return receipt.Changes[i].ValidTo.Compare(receipt.Changes[j].ValidTo) < 0
+		})
+		receipt.PreviousRoot = previous
+		root, err := receiptRoot(*receipt)
+		if err != nil {
+			return err
+		}
+		receipt.Root = root
+		previous = root
+	}
+	return nil
 }
 
 func (l *Ledger) RootAtRecorded(recordedAt int64) string {

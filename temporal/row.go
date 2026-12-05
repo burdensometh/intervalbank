@@ -156,8 +156,8 @@ func StableRowID(key string, valid Interval, recordedFrom int64, sequence uint64
 func SortRows(rows []Row) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		left, right := rows[i], rows[j]
-		if left.Key != right.Key {
-			return left.Key < right.Key
+		if comparison := CompareEncodedKeys(left.Key, right.Key); comparison != 0 {
+			return comparison < 0
 		}
 		if left.Valid.From != right.Valid.From {
 			return left.Valid.From < right.Valid.From

@@ -194,6 +194,6 @@ func (idx *Index) Keys() []string {
 	for key := range idx.byKey {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	return keys
 }

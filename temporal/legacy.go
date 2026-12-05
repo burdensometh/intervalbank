@@ -65,9 +65,14 @@ func DecodeLegacyV1(r io.Reader, requestID, transaction string, sequence uint64)
 		if err != nil {
 			return nil, fmt.Errorf("legacy row %d: %w", idx, err)
 		}
+		// v1 key strings are raw logical bytes (the v1 codec had no b64:
+		// escaping). Canonicalize with the legacy rule so a v1 key that
+		// literally starts with "b64:" keeps its identity instead of being
+		// reinterpreted as a binary wire encoding.
+		canonicalKey := LegacyCanonicalKey(old.Key)
 		row := Row{
-			ID:          StableRowID(old.Key, valid, old.RecordedAt, sequence, idx),
-			Key:         old.Key,
+			ID:          StableRowID(canonicalKey, valid, old.RecordedAt, sequence, idx),
+			Key:         canonicalKey,
 			Valid:       valid,
 			Recorded:    MustInterval(old.RecordedAt, Infinity()),
 			Value:       value,

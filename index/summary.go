@@ -29,7 +29,7 @@ func (idx *Index) Stats(rows []temporal.Row) ([]KeyStats, error) {
 	for key := range idx.byKey {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	out := make([]KeyStats, 0, len(keys))
 	for _, key := range keys {
 		entries := idx.byKey[key].Entries

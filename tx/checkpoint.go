@@ -9,7 +9,14 @@ import (
 	"intervalbank/audit"
 )
 
-const checkpointFormat = "intervalbank-checkpoint-v2"
+const (
+	// checkpointFormat is the current checkpoint generation. Key strings are
+	// the canonical binary-safe encoding (temporal.Key.Encode).
+	checkpointFormat = "intervalbank-checkpoint-v3"
+	// checkpointFormatV2 is the pre-migration generation whose key strings
+	// were raw old-model bytes. It is accepted on read and upgraded in memory.
+	checkpointFormatV2 = "intervalbank-checkpoint-v2"
+)
 
 type checkpointEnvelope struct {
 	Format string       `json:"format"`
@@ -63,8 +70,11 @@ func readCheckpoint(directory string) (DurableState, bool, error) {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return DurableState{}, false, fmt.Errorf("decode checkpoint: %w", err)
 	}
-	if envelope.Format != checkpointFormat || envelope.State.Format != checkpointFormat {
-		return DurableState{}, false, fmt.Errorf("unsupported checkpoint format %q/%q", envelope.Format, envelope.State.Format)
+	if envelope.Format != checkpointFormat && envelope.Format != checkpointFormatV2 {
+		return DurableState{}, false, fmt.Errorf("unsupported checkpoint format %q", envelope.Format)
+	}
+	if envelope.State.Format != checkpointFormat && envelope.State.Format != checkpointFormatV2 {
+		return DurableState{}, false, fmt.Errorf("unsupported checkpoint state format %q", envelope.State.Format)
 	}
 	digest, err := checkpointDigest(envelope.State)
 	if err != nil {
@@ -73,6 +83,15 @@ func readCheckpoint(directory string) (DurableState, bool, error) {
 	if digest != envelope.Digest {
 		return DurableState{}, false, fmt.Errorf("checkpoint digest mismatch")
 	}
+	// The digest above binds the pristine on-disk state (including the old
+	// key strings and ledger roots). Only after verification do we upgrade a
+	// v2 artifact to the canonical key identity, re-deriving the audit chain.
+	if envelope.Format == checkpointFormatV2 || envelope.State.Format == checkpointFormatV2 {
+		if err := migrateLegacyStateKeys(&envelope.State); err != nil {
+			return DurableState{}, false, fmt.Errorf("migrate checkpoint keys: %w", err)
+		}
+	}
+	envelope.State.Format = checkpointFormat
 	return envelope.State.Clone(), true, nil
 }
 

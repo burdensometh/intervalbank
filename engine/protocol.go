@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"intervalbank/temporal"
 	"intervalbank/tx"
 	"intervalbank/write"
 )
@@ -36,6 +37,7 @@ type Command struct {
 	RightRecorded int64            `json:"right_recorded_at,omitempty"`
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
+	Prefix        string           `json:"prefix,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
 }
 
@@ -46,6 +48,17 @@ type Response struct {
 }
 
 func (e *Engine) Execute(command Command) (any, error) {
+	// Every flat key field crosses the binary-safe codec here: plain string
+	// keys canonicalize to themselves (so legacy wire payloads are unchanged),
+	// while "b64:" forms and raw JSON-escaped bytes converge on the same
+	// canonical identity used by rows, index, and audit.
+	if command.Key != "" {
+		canonical, err := temporal.CanonicalKey(command.Key)
+		if err != nil {
+			return nil, fmt.Errorf("key %q is not a valid binary-safe key: %w", command.Key, err)
+		}
+		command.Key = canonical
+	}
 	switch strings.ToLower(command.Op) {
 	case "correct", "seed":
 		corrections := make([]write.Correction, 0, len(command.Corrections))
@@ -112,6 +125,8 @@ func (e *Engine) Execute(command Command) (any, error) {
 		return RunRepresentativeWorkload(command.Workload)
 	case "stats":
 		return e.Stats(), nil
+	case "keys":
+		return e.Keys(command.Prefix)
 	case "catalog":
 		return Catalog(), nil
 	case "health":

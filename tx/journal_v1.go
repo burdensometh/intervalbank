@@ -81,7 +81,10 @@ func DecodeLegacyJournalV1(r io.Reader) ([]GroupRequest, error) {
 				return nil, fmt.Errorf("legacy journal line %d correction %d: %w", line, correctionIndex, err)
 			}
 			request.Corrections = append(request.Corrections, write.Correction{
-				Key: old.Key, Valid: valid, Value: value, Tombstone: old.Deleted,
+				// Legacy journal keys are raw old-model strings; upgrade them
+				// with the legacy rule so a literal "b64:" prefix is not
+				// reinterpreted as the binary wire encoding.
+				Key: temporal.LegacyCanonicalKey(old.Key), Valid: valid, Value: value, Tombstone: old.Deleted,
 				Reason: old.Reason, Attributes: cloneLegacyAttributes(old.Attributes),
 			})
 		}

@@ -42,14 +42,26 @@ func Open(directory string) (*Database, error) {
 		if frame.State == nil || frame.Result == nil {
 			return nil, fmt.Errorf("committed frame %d is incomplete", frame.Sequence)
 		}
+		// Prepare hashes were verified against the pristine on-disk frame in
+		// journal.recover. A v2 frame carries raw legacy key strings; upgrade
+		// its embedded full state (rows, ledger, request results) to the
+		// canonical key identity before it becomes the live state.
+		if frame.Format == journalFormatV2 {
+			if err := migrateLegacyStateKeys(frame.State); err != nil {
+				return nil, fmt.Errorf("migrate journal frame %d keys: %w", frame.Sequence, err)
+			}
+		}
+		frame.State.Format = checkpointFormat
 		state = frame.State.Clone()
 	}
 	if state.Requests == nil {
 		state.Requests = make(map[string]RequestRecord)
 	}
-	if state.Format == "" {
-		state.Format = checkpointFormat
-	}
+	// A checkpoint loaded from a v2 file has already been key-migrated; mark
+	// the in-memory generation current so validation and the next checkpoint
+	// write use the v3 format. The on-disk v2 file is replaced atomically on
+	// the next checkpoint.
+	state.Format = checkpointFormat
 	if err := validateState(state); err != nil {
 		return nil, fmt.Errorf("recover state: %w", err)
 	}
@@ -197,14 +209,17 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, fmt.Errorf("legacy import requires an empty database")
 	}
 	rows = temporal.CloneRows(rows)
+	// The v1 decoder carries a placeholder transaction label; the import
+	// establishes the single canonical transaction identity shared by every
+	// imported row and the sequence-one receipt, so audit consistency sees
+	// one coherent identity after upgrade.
+	transaction := transactionID(1, requestID, digest)
 	maxRecorded := rows[0].Recorded.From
 	changesByKey := make(map[string]*audit.Change)
 	for idx := range rows {
 		rows[idx].Sequence = 1
 		rows[idx].RequestID = requestID
-		if rows[idx].Transaction == "" {
-			rows[idx].Transaction = transactionID(1, requestID, digest)
-		}
+		rows[idx].Transaction = transaction
 		if rows[idx].Recorded.From > maxRecorded {
 			maxRecorded = rows[idx].Recorded.From
 		}
@@ -228,13 +243,12 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 	for key := range changesByKey {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	changes := make([]audit.Change, 0, len(keys))
 	for _, key := range keys {
 		sort.Strings(changesByKey[key].Created)
 		changes = append(changes, *changesByKey[key])
 	}
-	transaction := transactionID(1, requestID, digest)
 	receipt, err := audit.BuildReceipt(audit.GenesisRoot, 1, transaction, requestID, digest, maxRecorded, changes, len(rows), false)
 	if err != nil {
 		return Result{}, err
@@ -317,7 +331,9 @@ func changesFromPlans(plans []write.Plan) []audit.Change {
 		sort.Strings(change.Created)
 		changes = append(changes, change)
 	}
-	sort.Slice(changes, func(i, j int) bool { return changes[i].Key < changes[j].Key })
+	sort.Slice(changes, func(i, j int) bool {
+		return temporal.CompareEncodedKeys(changes[i].Key, changes[j].Key) < 0
+	})
 	return changes
 }
 

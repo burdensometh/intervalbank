@@ -49,7 +49,7 @@ func DiffBranch(base, branch BranchSnapshot) ([]BranchChange, error) {
 	for key := range keySet {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	var changes []BranchChange
 	for _, key := range keys {
 		baseRows := baseByKey[key]

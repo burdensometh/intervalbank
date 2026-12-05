@@ -21,6 +21,10 @@ func NewCorrection(key string, from int64, to temporal.Bound, raw json.RawMessag
 	if key == "" {
 		return Correction{}, fmt.Errorf("correction key is required")
 	}
+	canonicalKey, err := temporal.CanonicalKey(key)
+	if err != nil {
+		return Correction{}, fmt.Errorf("correction key: %w", err)
+	}
 	valid, err := temporal.NewInterval(from, to)
 	if err != nil {
 		return Correction{}, err
@@ -29,7 +33,7 @@ func NewCorrection(key string, from int64, to temporal.Bound, raw json.RawMessag
 	if err != nil {
 		return Correction{}, err
 	}
-	return Correction{Key: key, Valid: valid, Value: value, Reason: reason}, nil
+	return Correction{Key: canonicalKey, Valid: valid, Value: value, Reason: reason}, nil
 }
 
 func (c Correction) Validate() error {
@@ -65,6 +69,14 @@ func PlanCorrection(rows []temporal.Row, correction Correction, recordedAt int64
 	if err := correction.Validate(); err != nil {
 		return Plan{}, err
 	}
+	// Literal Correction values bypass NewCorrection (legacy replay, branch
+	// reconciliation); canonicalize here so every planned row and lookup uses
+	// the same binary-safe key identity. CanonicalKey is idempotent.
+	canonicalKey, err := temporal.CanonicalKey(correction.Key)
+	if err != nil {
+		return Plan{}, fmt.Errorf("correction key: %w", err)
+	}
+	correction.Key = canonicalKey
 	if transaction == "" || requestID == "" {
 		return Plan{}, fmt.Errorf("transaction and request identity are required")
 	}

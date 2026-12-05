@@ -218,14 +218,18 @@ func unionChanges(left, right []audit.Change) []audit.Change {
 		key := fmt.Sprintf("%s/%d/%s", change.Key, change.ValidFrom, change.ValidTo.String())
 		seen[key] = change
 	}
-	keys := make([]string, 0, len(seen))
-	for key := range seen {
-		keys = append(keys, key)
+	out := make([]audit.Change, 0, len(seen))
+	for _, change := range seen {
+		out = append(out, change)
 	}
-	sort.Strings(keys)
-	out := make([]audit.Change, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, seen[key])
-	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if comparison := temporal.CompareEncodedKeys(out[i].Key, out[j].Key); comparison != 0 {
+			return comparison < 0
+		}
+		if out[i].ValidFrom != out[j].ValidFrom {
+			return out[i].ValidFrom < out[j].ValidFrom
+		}
+		return out[i].ValidTo.Compare(out[j].ValidTo) < 0
+	})
 	return out
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"intervalbank/audit"
@@ -14,7 +13,13 @@ import (
 	"intervalbank/write"
 )
 
-const exportFormat = "intervalbank-export-v1"
+const (
+	// exportFormat is the current portable export generation with canonical
+	// binary-safe key encodings.
+	exportFormat = "intervalbank-export-v2"
+	// exportFormatV1 is the pre-migration export generation with raw keys.
+	exportFormatV1 = "intervalbank-export-v1"
+)
 
 type ExportEnvelope struct {
 	Format         string                   `json:"format"`
@@ -92,7 +97,7 @@ func ReadExport(path string) (ExportEnvelope, error) {
 }
 
 func VerifyExport(envelope ExportEnvelope) error {
-	if envelope.Format != exportFormat {
+	if envelope.Format != exportFormat && envelope.Format != exportFormatV1 {
 		return fmt.Errorf("unsupported export format %q", envelope.Format)
 	}
 	if envelope.AuditRoot != envelope.Ledger.Root() || envelope.Sequence != envelope.Ledger.LastSequence() {
@@ -149,6 +154,13 @@ func RestoreExport(directory string, envelope ExportEnvelope) (*Database, error)
 		Format: checkpointFormat, Sequence: envelope.Sequence, LastRecordedAt: envelope.LastRecordedAt,
 		Rows: temporal.CloneRows(envelope.Rows), Ledger: *envelope.Ledger.Clone(), Requests: cloneRequests(envelope.Requests),
 	}
+	if envelope.Format == exportFormatV1 {
+		// A v1 export carries raw legacy key strings; upgrade the restored
+		// state to canonical key identity before persisting the v3 checkpoint.
+		if err := migrateLegacyStateKeys(&state); err != nil {
+			return nil, fmt.Errorf("migrate export keys: %w", err)
+		}
+	}
 	if _, err := writeCheckpoint(directory, state); err != nil {
 		return nil, err
 	}
@@ -187,6 +199,6 @@ func SummarizeExport(envelope ExportEnvelope) ExportSummary {
 	for key := range keySet {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	return ExportSummary{Sequence: envelope.Sequence, AuditRoot: envelope.AuditRoot, SnapshotDigest: envelope.SnapshotDigest, Rows: len(envelope.Rows), Keys: keys, Requests: len(envelope.Requests)}
 }

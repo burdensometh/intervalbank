@@ -107,7 +107,7 @@ func BoundaryMatrix(rows []temporal.Row, extraValid, extraRecorded []int64, limi
 	for key := range keySet {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	temporal.SortCanonicalKeys(keys)
 	validPoints := append(temporal.SamplePoints(validIntervals), extraValid...)
 	recordedPoints := append(temporal.SamplePoints(recordedIntervals), extraRecorded...)
 	validPoints = uniquePoints(validPoints)

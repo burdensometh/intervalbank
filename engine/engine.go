@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"os"
-	"sort"
 
 	"intervalbank/audit"
 	"intervalbank/query"
@@ -173,12 +172,25 @@ func (e *Engine) Stats() map[string]any {
 	for key := range keys {
 		names = append(names, key)
 	}
-	sort.Strings(names)
+	temporal.SortCanonicalKeys(names)
 	return map[string]any{
 		"sequence": state.Sequence, "last_recorded_at": state.LastRecordedAt,
 		"rows": len(state.Rows), "current_rows": current, "keys": names,
 		"audit_root": state.Ledger.Root(), "requests": len(state.Requests),
 	}
+}
+
+// Keys lists the canonical binary-safe key encodings known to the index in
+// raw-byte order. When prefix is non-empty it is interpreted with the same
+// wire codec as command keys (a "b64:" marker denotes encoded raw prefix
+// bytes) and only keys whose original bytes carry that prefix are returned.
+func (e *Engine) Keys(prefix string) ([]string, error) {
+	snapshot := e.database.Snapshot()
+	all := snapshot.Index.Keys()
+	if prefix == "" {
+		return all, nil
+	}
+	return temporal.PrefixRange(all, prefix)
 }
 
 func MakeCorrection(key string, from int64, to *int64, value []byte, tombstone bool, reason string, attributes map[string]string) (write.Correction, error) {

@@ -13,7 +13,13 @@ import (
 	"intervalbank/audit"
 )
 
-const journalFormat = "intervalbank-journal-v2"
+const (
+	// journalFormat is the current journal generation with canonical
+	// binary-safe key encodings.
+	journalFormat = "intervalbank-journal-v3"
+	// journalFormatV2 is the pre-migration generation with raw key strings.
+	journalFormatV2 = "intervalbank-journal-v2"
+)
 
 type journalLine struct {
 	Format      string        `json:"format"`
@@ -95,7 +101,7 @@ func (j *journal) recover(afterSequence uint64) ([]journalLine, error) {
 				}
 				return nil, fmt.Errorf("journal line %d: %w", lineNumber, err)
 			}
-			if line.Format != journalFormat {
+			if line.Format != journalFormat && line.Format != journalFormatV2 {
 				return nil, fmt.Errorf("journal line %d has format %q", lineNumber, line.Format)
 			}
 			key := fmt.Sprintf("%020d/%s", line.Sequence, line.Transaction)

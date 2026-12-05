@@ -30,6 +30,7 @@ func Catalog() []OperationSpec {
 		{Name: "journal", Description: "inspect prepared and committed durable frames"},
 		{Name: "workload", Description: "run indexed and exhaustive paths over a repeatable sparse history"},
 		{Name: "stats", Description: "report generation, rows, keys, requests, and audit root"},
+		{Name: "keys", Required: []string{}, Description: "list canonical binary-safe keys in raw-byte order; optional prefix filters by raw key bytes"},
 		{Name: "catalog", Description: "list protocol operations and required fields"},
 	}
 	for idx := range operations {
