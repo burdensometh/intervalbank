@@ -1,0 +1,16 @@
+{"op":"correct","request_id":"seed","recorded_at":100,"corrections":[{"key":"price/A","valid_from":0,"valid_to":100,"value":{"currency":"USD","amount":10},"reason":"initial contract"},{"key":"removed","valid_from":0,"valid_to":100,"value":"kept"}]}
+{"op":"correct","request_id":"remove","recorded_at":200,"corrections":[{"key":"removed","valid_from":0,"valid_to":100,"value":null,"tombstone":true,"reason":"contract cancelled"}]}
+{"op":"correct","request_id":"later-fact","recorded_at":300,"corrections":[{"key":"future","valid_from":0,"valid_to":100,"value":"recorded after the queried known time"}]}
+{"op":"correct","request_id":"gap-left","recorded_at":400,"corrections":[{"key":"gap","valid_from":0,"valid_to":10,"value":"left interval"}]}
+{"op":"correct","request_id":"gap-right","recorded_at":500,"corrections":[{"key":"gap","valid_from":20,"valid_to":30,"value":"right interval"}]}
+# A key that has never been written: kind=never_written, generation root is the current tip.
+{"op":"absence_proof","key":"ghost","valid_at":50,"recorded_at":600}
+# The point is covered by the visible tombstone at recorded 250: kind=tombstone.
+{"op":"absence_proof","key":"removed","valid_at":50,"recorded_at":250}
+# At recorded 150 the future key's row (recorded from 300) is not yet known: kind=other_recorded_time.
+{"op":"absence_proof","key":"future","valid_at":50,"recorded_at":150}
+# Valid instant 15 lies between [0,10) and [20,30): kind=valid_gap with both clamping neighbors.
+{"op":"absence_proof","key":"gap","valid_at":15,"recorded_at":600}
+# A live visible point is rejected for an absence proof; use {"op":"proof","row_id":...} instead.
+{"op":"absence_proof","key":"price/A","valid_at":30,"recorded_at":250}
+{"op":"verify"}

@@ -36,6 +36,9 @@ type Command struct {
 	RightRecorded int64            `json:"right_recorded_at,omitempty"`
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
+	ProofPath     string           `json:"proof_path,omitempty"`
+	ExportPath    string           `json:"export_path,omitempty"`
+	Proof         json.RawMessage  `json:"proof,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
 }
 
@@ -88,6 +91,10 @@ func (e *Engine) Execute(command Command) (any, error) {
 		return e.Explain(command.RowID)
 	case "proof":
 		return e.Proof(command.RowID)
+	case "absence_proof", "prove_absence", "absence", "nonexistence_proof":
+		return e.AbsenceProofCommand(command)
+	case "verify_absence_proof", "verify_absence", "verify_nonexistence_proof":
+		return e.VerifyAbsenceCommand(command)
 	case "verify":
 		return e.Verify(), nil
 	case "checkpoint":

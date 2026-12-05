@@ -22,6 +22,8 @@ func Catalog() []OperationSpec {
 		{Name: "changes", Required: []string{"key"}, Description: "list audit changes for one key"},
 		{Name: "explain", Required: []string{"row_id"}, Description: "follow correction parent rows"},
 		{Name: "proof", Required: []string{"row_id"}, Description: "bind a row to ancestry, receipt chain, and snapshot digest"},
+		{Name: "absence_proof", Required: []string{"key", "valid_at", "recorded_at"}, Description: "prove a key is invisible at a valid/recorded point with bracketing intervals and the generation audit root; writes proof_path when given"},
+		{Name: "verify_absence_proof", Required: []string{}, Description: "offline-verify an absence proof from proof_path/path or inline proof, optionally bound to export_path"},
 		{Name: "verify", Description: "run row, index, lineage, receipt, and reference checks"},
 		{Name: "checkpoint", Mutating: true, Description: "atomically write a durable state checkpoint"},
 		{Name: "reopen", Mutating: true, Description: "reload checkpoint and committed journal frames"},
