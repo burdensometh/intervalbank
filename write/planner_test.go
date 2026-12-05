@@ -2,6 +2,7 @@ package write
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"intervalbank/temporal"
@@ -63,5 +64,43 @@ func TestAdjacentEqualRowsCoalesce(t *testing.T) {
 	}
 	if len(plan.Created) != 1 || plan.Created[0].Valid != temporal.MustInterval(0, temporal.Finite(20)) {
 		t.Fatalf("expected canonical merged row, got %#v", plan.Created)
+	}
+}
+
+func TestCandidatesProduceIdenticalPlanToFullScan(t *testing.T) {
+	base, err := PlanCorrection(nil, correction(t, "k", 0, 100, `"old"`), 10, 1, "tx1", "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Apply(nil, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An interleaved key must never leak into the candidate plan.
+	other, err := PlanCorrection(rows, correction(t, "z", 0, 100, `"unrelated"`), 11, 2, "tx2", "r2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err = Apply(rows, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	correction := correction(t, "k", 20, 40, `"new"`)
+	full, err := PlanCorrection(rows, correction, 30, 3, "tx3", "r3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var candidates []temporal.Row
+	for _, row := range rows {
+		if row.Key == "k" && row.Current() {
+			candidates = append(candidates, row.Clone())
+		}
+	}
+	indexed, err := PlanCorrectionFromCandidates(candidates, correction, 30, 3, "tx3", "r3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(full, indexed) {
+		t.Fatalf("candidate plan differs from full scan\n full=%#v\n indexed=%#v", full, indexed)
 	}
 }

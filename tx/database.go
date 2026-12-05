@@ -20,6 +20,10 @@ type Database struct {
 	journal *journal
 	state   DurableState
 	index   *index.Index
+	// testHook runs after optimistic candidates are captured and before the
+	// exclusive generation re-check. Tests use it to force an intervening
+	// commit deterministically; production leaves it nil.
+	testHook func()
 }
 
 func Open(directory string) (*Database, error) {
@@ -60,6 +64,18 @@ func Open(directory string) (*Database, error) {
 	return &Database{dir: directory, journal: journal, state: state, index: idx}, nil
 }
 
+// maxOptimisticAttempts bounds how often a commit will plan against a
+// read-locked index generation and retry when another writer advances it.
+// After the bound is exhausted the whole group is planned again while holding
+// the exclusive lock, which guarantees that a stale candidate set is never
+// published.
+const maxOptimisticAttempts = 4
+
+// errStaleGeneration signals that the candidate set changed between planning
+// and publication. It is internal: the caller either retries or falls back to
+// serialized planning, so stale candidates can never reach the journal.
+var errStaleGeneration = fmt.Errorf("candidate generation changed before commit")
+
 func (db *Database) Commit(request GroupRequest) (Result, error) {
 	if err := request.Validate(); err != nil {
 		return Result{}, err
@@ -70,6 +86,114 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// Fast path: gather only the current rows for the affected keys through the
+	// index, then plan while other readers may proceed. The resulting state is
+	// discarded unless the index generation is still current at publication.
+	for attempt := 0; attempt < maxOptimisticAttempts; attempt++ {
+		result, err := db.commitOptimistic(request, digest)
+		if err != errStaleGeneration {
+			return result, err
+		}
+	}
+	// The write set is hot. Recompute the entire group under the exclusive lock
+	// from freshly read index candidates; the fallback is slower, but correctness
+	// never depends on the discarded plans.
+	return db.commitSerialized(request, digest)
+}
+
+// commitOptimistic plans from a read-locked snapshot and then rechecks the
+// index generation immediately before journaling. Any advance of the sequence
+// or index version invalidates every candidate and the whole group is retried.
+func (db *Database) commitOptimistic(request GroupRequest, digest string) (Result, error) {
+	db.mu.RLock()
+	if prior, exists := db.state.Requests[request.RequestID]; exists {
+		db.mu.RUnlock()
+		if prior.Digest != digest {
+			return Result{}, fmt.Errorf("request_id %q was already used for different input", request.RequestID)
+		}
+		result := prior.Result.Clone()
+		result.Replayed = true
+		return result, nil
+	}
+	sequence := db.state.Sequence
+	lastRecordedAt := db.state.LastRecordedAt
+	generation := db.index.Version()
+	if request.ExpectedSeq != nil && *request.ExpectedSeq != sequence {
+		db.mu.RUnlock()
+		return Result{}, fmt.Errorf("snapshot conflict: expected sequence %d, current is %d", *request.ExpectedSeq, sequence)
+	}
+	if sequence > 0 && request.RecordedAt <= lastRecordedAt {
+		db.mu.RUnlock()
+		return Result{}, fmt.Errorf("recorded_at %d must be greater than last commit time %d", request.RecordedAt, lastRecordedAt)
+	}
+	candidates, err := candidateRows(db.index, db.state.Rows, request.Corrections)
+	if err != nil {
+		db.mu.RUnlock()
+		return Result{}, err
+	}
+	// Hold read references only until the lock is released; planning may run
+	// concurrently with other readers, but nothing is published from this
+	// generation unless it is still current at the exclusive re-check.
+	baseRows := db.state.Rows
+	ledger := db.state.Ledger.Clone()
+	requests := cloneRequests(db.state.Requests)
+	db.mu.RUnlock()
+	if db.testHook != nil {
+		db.testHook()
+	}
+
+	plan, err := db.planGroup(sequence, request, digest, candidates, baseRows, ledger.Root())
+	if err != nil {
+		// A planning failure may be an artifact of a stale candidate set; retry
+		// the whole group before treating it as a real rejection.
+		if db.generationAdvanced(sequence, generation) {
+			return Result{}, errStaleGeneration
+		}
+		return Result{}, err
+	}
+	// Cheap early generation check before the quadratic state validation: if a
+	// concurrent commit already landed, discard the whole plan set now.
+	if db.generationAdvanced(sequence, generation) {
+		return Result{}, errStaleGeneration
+	}
+	if err := ledger.Append(plan.receipt); err != nil {
+		return Result{}, err
+	}
+	next := DurableState{
+		Format: checkpointFormat, Sequence: sequence + 1, LastRecordedAt: request.RecordedAt,
+		Rows: plan.rows, Ledger: *ledger, Requests: requests,
+	}
+	next.Requests[request.RequestID] = RequestRecord{Digest: digest, Result: plan.result.Clone()}
+	if err := validateState(next); err != nil {
+		if db.generationAdvanced(sequence, generation) {
+			return Result{}, errStaleGeneration
+		}
+		return Result{}, err
+	}
+
+	db.mu.Lock()
+	if db.state.Sequence != sequence || db.index.Version() != generation {
+		db.mu.Unlock()
+		return Result{}, errStaleGeneration
+	}
+	if prior, exists := db.state.Requests[request.RequestID]; exists {
+		db.mu.Unlock()
+		if prior.Digest != digest {
+			return Result{}, fmt.Errorf("request_id %q was already used for different input", request.RequestID)
+		}
+		replayed := prior.Result.Clone()
+		replayed.Replayed = true
+		return replayed, nil
+	}
+	published, err := db.publish(request, next, plan.result)
+	db.mu.Unlock()
+	return published, err
+}
+
+// commitSerialized recomputes the whole group under the exclusive lock. It is
+// the fallback when optimistic plans keep going stale; because the lock is held
+// from candidate lookup through publication, the generation cannot move.
+func (db *Database) commitSerialized(request GroupRequest, digest string) (Result, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if prior, exists := db.state.Requests[request.RequestID]; exists {
@@ -80,57 +204,47 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 		result.Replayed = true
 		return result, nil
 	}
-	if request.ExpectedSeq != nil && *request.ExpectedSeq != db.state.Sequence {
-		return Result{}, fmt.Errorf("snapshot conflict: expected sequence %d, current is %d", *request.ExpectedSeq, db.state.Sequence)
+	sequence := db.state.Sequence
+	if request.ExpectedSeq != nil && *request.ExpectedSeq != sequence {
+		return Result{}, fmt.Errorf("snapshot conflict: expected sequence %d, current is %d", *request.ExpectedSeq, sequence)
 	}
-	if db.state.Sequence > 0 && request.RecordedAt <= db.state.LastRecordedAt {
+	if sequence > 0 && request.RecordedAt <= db.state.LastRecordedAt {
 		return Result{}, fmt.Errorf("recorded_at %d must be greater than last commit time %d", request.RecordedAt, db.state.LastRecordedAt)
 	}
-	sequence := db.state.Sequence + 1
-	transaction := transactionID(sequence, request.RequestID, digest)
-	working := temporal.CloneRows(db.state.Rows)
-	plans := make([]write.Plan, 0, len(request.Corrections))
-	for _, correction := range request.Corrections {
-		plan, err := write.PlanCorrection(working, correction, request.RecordedAt, sequence, transaction, request.RequestID)
-		if err != nil {
-			return Result{}, fmt.Errorf("plan correction for %q: %w", correction.Key, err)
-		}
-		working, err = write.Apply(working, plan)
-		if err != nil {
-			return Result{}, err
-		}
-		plans = append(plans, plan)
+	candidates, err := candidateRows(db.index, db.state.Rows, request.Corrections)
+	if err != nil {
+		return Result{}, err
 	}
-	changes := changesFromPlans(plans)
-	receipt, err := audit.BuildReceipt(db.state.Ledger.Root(), sequence, transaction, request.RequestID, digest, request.RecordedAt, changes, len(working), false)
+	plan, err := db.planGroup(sequence, request, digest, candidates, db.state.Rows, db.state.Ledger.Root())
 	if err != nil {
 		return Result{}, err
 	}
 	ledger := db.state.Ledger.Clone()
-	if err := ledger.Append(receipt); err != nil {
+	if err := ledger.Append(plan.receipt); err != nil {
 		return Result{}, err
 	}
-	result := Result{
-		Sequence: sequence, Transaction: transaction, RequestID: request.RequestID,
-		RequestDigest: digest, RecordedAt: request.RecordedAt, AuditRoot: receipt.Root,
-		Changes: changes, RowCount: len(working),
-	}
 	next := DurableState{
-		Format: checkpointFormat, Sequence: sequence, LastRecordedAt: request.RecordedAt,
-		Rows: working, Ledger: *ledger, Requests: cloneRequests(db.state.Requests),
+		Format: checkpointFormat, Sequence: sequence + 1, LastRecordedAt: request.RecordedAt,
+		Rows: plan.rows, Ledger: *ledger, Requests: cloneRequests(db.state.Requests),
 	}
-	next.Requests[request.RequestID] = RequestRecord{Digest: digest, Result: result.Clone()}
+	next.Requests[request.RequestID] = RequestRecord{Digest: digest, Result: plan.result.Clone()}
 	if err := validateState(next); err != nil {
 		return Result{}, err
 	}
-	prepareHash, err := db.journal.appendPrepare(transaction, sequence, next, result)
+	return db.publish(request, next, plan.result)
+}
+
+// publish journals a prepared state and only then installs it in memory. The
+// caller must hold db.mu exclusively and must have re-verified the generation.
+func (db *Database) publish(request GroupRequest, next DurableState, result Result) (Result, error) {
+	prepareHash, err := db.journal.appendPrepare(result.Transaction, next.Sequence, next, result)
 	if err != nil {
 		return Result{}, err
 	}
 	if request.Fault == FaultAfterPrepare {
 		return Result{}, fmt.Errorf("injected interruption at %s", request.Fault)
 	}
-	if err := db.journal.appendCommit(transaction, sequence, prepareHash); err != nil {
+	if err := db.journal.appendCommit(result.Transaction, next.Sequence, prepareHash); err != nil {
 		return Result{}, err
 	}
 	if request.Fault == FaultAfterCommitMarker {
@@ -143,6 +257,66 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 	db.state = next
 	db.index = idx
 	return result.Clone(), nil
+}
+
+func candidateRows(idx *index.Index, rows []temporal.Row, corrections []write.Correction) ([][]temporal.Row, error) {
+	out := make([][]temporal.Row, len(corrections))
+	for position, correction := range corrections {
+		candidates, err := idx.CurrentRows(rows, correction.Key)
+		if err != nil {
+			return nil, err
+		}
+		out[position] = candidates
+	}
+	return out, nil
+}
+
+func (db *Database) generationAdvanced(sequence, generation uint64) bool {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.state.Sequence != sequence || db.index.Version() != generation
+}
+
+// groupPlan is the pure output of candidate-based planning. It carries the new
+// working row set plus the receipt and result needed to publish the commit.
+type groupPlan struct {
+	rows    []temporal.Row
+	receipt audit.Receipt
+	result  Result
+}
+
+// planGroup derives every plan in the group from the supplied candidate sets.
+// Callers pass exactly the current rows for each correction key, so this is
+// equivalent to the exhaustive planner while touching only indexed candidates.
+// The in-memory working set still contains the full state because the durable
+// journal stores complete generations.
+func (db *Database) planGroup(sequence uint64, request GroupRequest, digest string, candidates [][]temporal.Row, baseRows []temporal.Row, ledgerRoot string) (groupPlan, error) {
+	nextSequence := sequence + 1
+	transaction := transactionID(nextSequence, request.RequestID, digest)
+	working := temporal.CloneRows(baseRows)
+	plans := make([]write.Plan, 0, len(request.Corrections))
+	for position, correction := range request.Corrections {
+		plan, err := write.PlanCorrectionFromCandidates(candidates[position], correction, request.RecordedAt, nextSequence, transaction, request.RequestID)
+		if err != nil {
+			return groupPlan{}, fmt.Errorf("plan correction for %q: %w", correction.Key, err)
+		}
+		working, err = write.Apply(working, plan)
+		if err != nil {
+			return groupPlan{}, err
+		}
+		plans = append(plans, plan)
+	}
+	changes := changesFromPlans(plans)
+	receipt, err := audit.BuildReceipt(ledgerRoot, nextSequence, transaction, request.RequestID, digest, request.RecordedAt, changes, len(working), false)
+	if err != nil {
+		return groupPlan{}, err
+	}
+	result := Result{
+		Sequence: nextSequence, Transaction: transaction, RequestID: request.RequestID,
+		RequestDigest: digest, RecordedAt: request.RecordedAt, AuditRoot: receipt.Root,
+		Changes: changes, RowCount: len(working),
+	}
+	return groupPlan{rows: working, receipt: receipt, result: result}, nil
 }
 
 func (db *Database) Snapshot() query.Snapshot {

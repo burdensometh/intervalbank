@@ -160,6 +160,39 @@ func (idx *Index) CurrentOverlapCandidates(key string, valid temporal.Interval) 
 	return out
 }
 
+// CurrentRows clones every current version for key. The row slice must be
+// the same generation as the index. It is the complete candidate set required
+// to plan a correction for key; unlike CurrentOverlapCandidates it does not
+// prune by a target valid interval, because planning also needs non-overlapping
+// neighbours and the unchanged projection. Cost is proportional to that key's
+// version count rather than the full row collection.
+func (idx *Index) CurrentRows(rows []temporal.Row, key string) ([]temporal.Row, error) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if len(rows) != idx.rowCount {
+		return nil, fmt.Errorf("rows do not match index generation")
+	}
+	keyIndex, ok := idx.byKey[key]
+	if !ok {
+		return nil, nil
+	}
+	var out []temporal.Row
+	for _, entry := range keyIndex.Entries {
+		if !entry.Recorded.To.Infinite {
+			continue
+		}
+		if entry.RowIndex < 0 || entry.RowIndex >= len(rows) {
+			return nil, fmt.Errorf("key %q has out-of-range row index %d", key, entry.RowIndex)
+		}
+		row := rows[entry.RowIndex]
+		if row.Key != key || row.Valid != entry.Valid || row.Recorded != entry.Recorded {
+			return nil, fmt.Errorf("index entry for key %q does not match row %s", key, row.ID)
+		}
+		out = append(out, row.Clone())
+	}
+	return out, nil
+}
+
 func (idx *Index) ValidateAgainst(rows []temporal.Row) error {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()

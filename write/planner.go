@@ -58,9 +58,10 @@ type Plan struct {
 	ExpectedChange bool                `json:"expected_change"`
 }
 
-// PlanCorrection derives a complete replacement from immutable snapshot rows.
-// The caller provides the final transaction identity so row IDs are stable
-// across journal serialization and recovery.
+// PlanCorrection is the exhaustive planner. It derives a complete replacement
+// by scanning every row for the correction key. The caller provides the final
+// transaction identity so row IDs are stable across journal serialization and
+// recovery.
 func PlanCorrection(rows []temporal.Row, correction Correction, recordedAt int64, sequence uint64, transaction, requestID string) (Plan, error) {
 	if err := correction.Validate(); err != nil {
 		return Plan{}, err
@@ -68,8 +69,62 @@ func PlanCorrection(rows []temporal.Row, correction Correction, recordedAt int64
 	if transaction == "" || requestID == "" {
 		return Plan{}, fmt.Errorf("transaction and request identity are required")
 	}
-	plan := Plan{Key: correction.Key, RecordedAt: recordedAt, Snapshot: sequence - 1, Correction: correction}
 	current := currentForKey(rows, correction.Key)
+	return planCurrent(current, correction, recordedAt, sequence, transaction, requestID)
+}
+
+// PlanCorrectionFromCandidates derives the same plan as PlanCorrection when
+// candidates is the complete set of current rows for correction.Key. Callers
+// normally obtain candidates from a key index instead of scanning the full row
+// set. Only current rows are accepted: historical rows, rows for another key,
+// and duplicate identities are rejected before planning.
+//
+// The candidates are still only a snapshot. A caller that may race with
+// another writer must bind them to an index generation and verify that
+// generation before publishing the plan; this function deliberately does not
+// infer freshness from the rows themselves.
+func PlanCorrectionFromCandidates(candidates []temporal.Row, correction Correction, recordedAt int64, sequence uint64, transaction, requestID string) (Plan, error) {
+	if err := correction.Validate(); err != nil {
+		return Plan{}, err
+	}
+	if transaction == "" || requestID == "" {
+		return Plan{}, fmt.Errorf("transaction and request identity are required")
+	}
+	current, err := normalizeCandidates(candidates, correction.Key)
+	if err != nil {
+		return Plan{}, err
+	}
+	return planCurrent(current, correction, recordedAt, sequence, transaction, requestID)
+}
+
+func normalizeCandidates(candidates []temporal.Row, key string) ([]temporal.Row, error) {
+	seen := make(map[string]struct{}, len(candidates))
+	current := make([]temporal.Row, len(candidates))
+	for idx, row := range candidates {
+		if err := row.Validate(); err != nil {
+			return nil, fmt.Errorf("candidate row %s: %w", row.ID, err)
+		}
+		if row.Key != key {
+			return nil, fmt.Errorf("candidate row %s belongs to key %q, want %q", row.ID, row.Key, key)
+		}
+		if !row.Current() {
+			return nil, fmt.Errorf("candidate row %s is not a current version", row.ID)
+		}
+		if _, duplicate := seen[row.ID]; duplicate {
+			return nil, fmt.Errorf("candidate row %s is repeated", row.ID)
+		}
+		seen[row.ID] = struct{}{}
+		current[idx] = row.Clone()
+	}
+	temporal.SortRows(current)
+	return current, nil
+}
+
+// planCurrent holds the shared planning algorithm. current is the complete,
+// sorted set of current rows for correction.Key, so both the exhaustive and
+// candidate-backed entry points produce byte-identical plans.
+func planCurrent(current []temporal.Row, correction Correction, recordedAt int64, sequence uint64, transaction, requestID string) (Plan, error) {
+	plan := Plan{Key: correction.Key, RecordedAt: recordedAt, Snapshot: sequence - 1, Correction: correction}
 	if err := validateCurrentNonOverlap(current); err != nil {
 		return Plan{}, err
 	}
