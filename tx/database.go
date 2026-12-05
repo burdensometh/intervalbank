@@ -31,21 +31,31 @@ func Open(directory string) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	frames, err := journal.recover(state.Sequence)
+	frames, err := journal.recover(state.FrameNonce)
 	if err != nil {
 		return nil, err
 	}
 	for _, frame := range frames {
-		if frame.Sequence != state.Sequence+1 {
-			return nil, fmt.Errorf("journal recovery expected sequence %d, found %d", state.Sequence+1, frame.Sequence)
-		}
 		if frame.State == nil || frame.Result == nil {
 			return nil, fmt.Errorf("committed frame %d is incomplete", frame.Sequence)
+		}
+		if frame.FrameNonce != state.FrameNonce+1 {
+			return nil, fmt.Errorf("journal recovery expected frame nonce %d, found %d", state.FrameNonce+1, frame.FrameNonce)
+		}
+		if frame.Operation == FrameCommit {
+			if frame.Sequence != state.Sequence+1 {
+				return nil, fmt.Errorf("journal recovery expected sequence %d, found %d", state.Sequence+1, frame.Sequence)
+			}
+		} else if frame.Sequence != state.Sequence {
+			return nil, fmt.Errorf("registry frame sequence %d does not surround state %d", frame.Sequence, state.Sequence)
 		}
 		state = frame.State.Clone()
 	}
 	if state.Requests == nil {
 		state.Requests = make(map[string]RequestRecord)
+	}
+	if state.Deferred == nil {
+		state.Deferred = make(map[string]DeferredGroup)
 	}
 	if state.Format == "" {
 		state.Format = checkpointFormat
@@ -116,21 +126,23 @@ func (db *Database) Commit(request GroupRequest) (Result, error) {
 		Changes: changes, RowCount: len(working),
 	}
 	next := DurableState{
-		Format: checkpointFormat, Sequence: sequence, LastRecordedAt: request.RecordedAt,
+		Format: checkpointFormat, Sequence: sequence, FrameNonce: db.state.FrameNonce, LastRecordedAt: request.RecordedAt,
 		Rows: working, Ledger: *ledger, Requests: cloneRequests(db.state.Requests),
+		Deferred: cloneDeferred(db.state.Deferred),
 	}
 	next.Requests[request.RequestID] = RequestRecord{Digest: digest, Result: result.Clone()}
+	next.FrameNonce = db.state.FrameNonce + 1
 	if err := validateState(next); err != nil {
 		return Result{}, err
 	}
-	prepareHash, err := db.journal.appendPrepare(transaction, sequence, next, result)
+	prepareHash, err := db.journal.appendPrepare(FrameCommit, transaction, sequence, next, result)
 	if err != nil {
 		return Result{}, err
 	}
 	if request.Fault == FaultAfterPrepare {
 		return Result{}, fmt.Errorf("injected interruption at %s", request.Fault)
 	}
-	if err := db.journal.appendCommit(transaction, sequence, prepareHash); err != nil {
+	if err := db.journal.appendCommit(FrameCommit, transaction, sequence, prepareHash); err != nil {
 		return Result{}, err
 	}
 	if request.Fault == FaultAfterCommitMarker {
@@ -244,15 +256,15 @@ func (db *Database) InstallLegacy(requestID string, rows []temporal.Row) (Result
 		return Result{}, err
 	}
 	result := Result{Sequence: 1, Transaction: transaction, RequestID: requestID, RequestDigest: digest, RecordedAt: maxRecorded, AuditRoot: receipt.Root, Changes: changes, RowCount: len(rows)}
-	next := DurableState{Format: checkpointFormat, Sequence: 1, LastRecordedAt: maxRecorded, Rows: rows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}}}
+	next := DurableState{Format: checkpointFormat, Sequence: 1, FrameNonce: 1, LastRecordedAt: maxRecorded, Rows: rows, Ledger: *ledger, Requests: map[string]RequestRecord{requestID: {Digest: digest, Result: result.Clone()}}, Deferred: map[string]DeferredGroup{}}
 	if err := validateState(next); err != nil {
 		return Result{}, err
 	}
-	prepareHash, err := db.journal.appendPrepare(transaction, 1, next, result)
+	prepareHash, err := db.journal.appendPrepare(FrameCommit, transaction, 1, next, result)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := db.journal.appendCommit(transaction, 1, prepareHash); err != nil {
+	if err := db.journal.appendCommit(FrameCommit, transaction, 1, prepareHash); err != nil {
 		return Result{}, err
 	}
 	idx, err := index.Build(rows, 1)
@@ -296,6 +308,9 @@ func validateState(state DurableState) error {
 		if requestID == "" || record.Digest == "" || record.Result.RequestID != requestID {
 			return fmt.Errorf("invalid request registry entry %q", requestID)
 		}
+	}
+	if err := validateDeferredRegistry(state.Deferred); err != nil {
+		return err
 	}
 	return nil
 }

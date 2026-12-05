@@ -11,14 +11,15 @@ import (
 )
 
 type FrameStatus struct {
-	Sequence       uint64 `json:"sequence"`
-	Transaction    string `json:"transaction"`
-	PreparePresent bool   `json:"prepare_present"`
-	CommitPresent  bool   `json:"commit_present"`
-	HashMatches    bool   `json:"hash_matches"`
-	RowCount       int    `json:"row_count,omitempty"`
-	RequestID      string `json:"request_id,omitempty"`
-	AuditRoot      string `json:"audit_root,omitempty"`
+	Sequence       uint64         `json:"sequence"`
+	Transaction    string         `json:"transaction"`
+	Operation      FrameOperation `json:"operation,omitempty"`
+	PreparePresent bool           `json:"prepare_present"`
+	CommitPresent  bool           `json:"commit_present"`
+	HashMatches    bool           `json:"hash_matches"`
+	RowCount       int            `json:"row_count,omitempty"`
+	RequestID      string         `json:"request_id,omitempty"`
+	AuditRoot      string         `json:"audit_root,omitempty"`
 }
 
 type JournalReport struct {
@@ -96,9 +97,13 @@ func (db *Database) InspectJournal() (JournalReport, error) {
 		status := FrameStatus{}
 		if pair.prepare != nil {
 			report.PreparedFrames++
+			status.PreparePresent = true
 			status.Sequence = pair.prepare.Sequence
 			status.Transaction = pair.prepare.Transaction
-			status.PreparePresent = true
+			status.Operation = pair.prepare.Operation
+			if status.Operation == "" {
+				status.Operation = FrameCommit
+			}
 			if pair.prepare.State != nil {
 				status.RowCount = len(pair.prepare.State.Rows)
 				status.AuditRoot = pair.prepare.State.Ledger.Root()
@@ -112,6 +117,10 @@ func (db *Database) InspectJournal() (JournalReport, error) {
 			if status.Transaction == "" {
 				status.Sequence = pair.commit.Sequence
 				status.Transaction = pair.commit.Transaction
+				status.Operation = pair.commit.Operation
+				if status.Operation == "" {
+					status.Operation = FrameCommit
+				}
 			}
 		}
 		status.HashMatches = pair.prepare != nil && pair.commit != nil && pair.prepare.PrepareHash == pair.commit.PrepareHash

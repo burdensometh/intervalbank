@@ -15,14 +15,28 @@ import (
 
 const journalFormat = "intervalbank-journal-v2"
 
+// FrameOperation distinguishes correction commits from deferred-registry
+// mutations. Registry frames keep the ledger sequence of their surrounding
+// state but still move the durable deferred registry through prepare/commit.
+type FrameOperation string
+
+const (
+	FrameCommit   FrameOperation = "commit"
+	FrameRegister FrameOperation = "register"
+	FrameCancel   FrameOperation = "cancel"
+	FrameBlock    FrameOperation = "block"
+)
+
 type journalLine struct {
-	Format      string        `json:"format"`
-	Kind        string        `json:"kind"`
-	Transaction string        `json:"transaction"`
-	Sequence    uint64        `json:"sequence"`
-	PrepareHash string        `json:"prepare_hash"`
-	State       *DurableState `json:"state,omitempty"`
-	Result      *Result       `json:"result,omitempty"`
+	Format      string         `json:"format"`
+	Kind        string         `json:"kind"`
+	Operation   FrameOperation `json:"operation,omitempty"`
+	Transaction string         `json:"transaction"`
+	Sequence    uint64         `json:"sequence"`
+	FrameNonce  uint64         `json:"frame_nonce,omitempty"`
+	PrepareHash string         `json:"prepare_hash"`
+	State       *DurableState  `json:"state,omitempty"`
+	Result      *Result        `json:"result,omitempty"`
 }
 
 type journal struct {
@@ -44,8 +58,8 @@ func openJournal(directory string) (*journal, error) {
 	return &journal{path: path}, nil
 }
 
-func (j *journal) appendPrepare(transaction string, sequence uint64, state DurableState, result Result) (string, error) {
-	line := journalLine{Format: journalFormat, Kind: "prepare", Transaction: transaction, Sequence: sequence, State: &state, Result: &result}
+func (j *journal) appendPrepare(operation FrameOperation, transaction string, sequence uint64, state DurableState, result Result) (string, error) {
+	line := journalLine{Format: journalFormat, Kind: "prepare", Operation: operation, Transaction: transaction, Sequence: sequence, FrameNonce: state.FrameNonce, State: &state, Result: &result}
 	hash, err := prepareHash(line)
 	if err != nil {
 		return "", err
@@ -54,8 +68,8 @@ func (j *journal) appendPrepare(transaction string, sequence uint64, state Durab
 	return hash, j.append(line)
 }
 
-func (j *journal) appendCommit(transaction string, sequence uint64, hash string) error {
-	return j.append(journalLine{Format: journalFormat, Kind: "commit", Transaction: transaction, Sequence: sequence, PrepareHash: hash})
+func (j *journal) appendCommit(operation FrameOperation, transaction string, sequence uint64, hash string) error {
+	return j.append(journalLine{Format: journalFormat, Kind: "commit", Operation: operation, Transaction: transaction, Sequence: sequence, PrepareHash: hash})
 }
 
 func (j *journal) append(line journalLine) error {
@@ -74,16 +88,23 @@ func (j *journal) append(line journalLine) error {
 	return file.Sync()
 }
 
-func (j *journal) recover(afterSequence uint64) ([]journalLine, error) {
+func (j *journal) recover(afterNonce uint64) ([]journalLine, error) {
 	file, err := os.Open(j.path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	prepares := make(map[string]journalLine)
-	committed := make(map[string]journalLine)
+	type frame struct {
+		order      int
+		prepare    journalLine
+		commit     *journalLine
+		hasPrepare bool
+		hasCommit  bool
+	}
+	framesByKey := make(map[string]*frame)
 	reader := bufio.NewReader(file)
 	lineNumber := 0
+	order := 0
 	for {
 		data, readErr := reader.ReadBytes('\n')
 		if len(bytes.TrimSpace(data)) > 0 {
@@ -98,7 +119,12 @@ func (j *journal) recover(afterSequence uint64) ([]journalLine, error) {
 			if line.Format != journalFormat {
 				return nil, fmt.Errorf("journal line %d has format %q", lineNumber, line.Format)
 			}
-			key := fmt.Sprintf("%020d/%s", line.Sequence, line.Transaction)
+			key := journalKey(line.Sequence, line.Transaction)
+			entry := framesByKey[key]
+			if entry == nil {
+				entry = &frame{}
+				framesByKey[key] = entry
+			}
 			switch line.Kind {
 			case "prepare":
 				expected, err := prepareHash(line)
@@ -108,9 +134,14 @@ func (j *journal) recover(afterSequence uint64) ([]journalLine, error) {
 				if expected != line.PrepareHash || line.State == nil || line.Result == nil {
 					return nil, fmt.Errorf("journal line %d has invalid prepare", lineNumber)
 				}
-				prepares[key] = line
+				entry.prepare = line
+				entry.hasPrepare = true
 			case "commit":
-				committed[key] = line
+				order++
+				commit := line
+				entry.commit = &commit
+				entry.hasCommit = true
+				entry.order = order
 			default:
 				return nil, fmt.Errorf("journal line %d has kind %q", lineNumber, line.Kind)
 			}
@@ -122,16 +153,37 @@ func (j *journal) recover(afterSequence uint64) ([]journalLine, error) {
 			return nil, readErr
 		}
 	}
-	var out []journalLine
-	for key, commit := range committed {
-		prepare, ok := prepares[key]
-		if !ok || prepare.PrepareHash != commit.PrepareHash || prepare.Sequence <= afterSequence {
+	ordered := make([]frame, 0, len(framesByKey))
+	for _, entry := range framesByKey {
+		if !entry.hasPrepare || !entry.hasCommit {
+			continue // an uncommitted prepare is not durable
+		}
+		if entry.prepare.PrepareHash != entry.commit.PrepareHash {
 			continue
 		}
-		out = append(out, prepare)
+		// Frames already captured by the checkpoint are identified by the
+		// monotonic frame nonce, which also advances for registry-only frames
+		// that keep the ledger sequence unchanged.
+		if entry.prepare.FrameNonce <= afterNonce {
+			continue
+		}
+		ordered = append(ordered, *entry)
 	}
-	sort.Slice(out, func(i, k int) bool { return out[i].Sequence < out[k].Sequence })
+	sort.Slice(ordered, func(i, k int) bool {
+		if ordered[i].order != ordered[k].order {
+			return ordered[i].order < ordered[k].order
+		}
+		return ordered[i].prepare.Sequence < ordered[k].prepare.Sequence
+	})
+	out := make([]journalLine, 0, len(ordered))
+	for _, entry := range ordered {
+		out = append(out, entry.prepare)
+	}
 	return out, nil
+}
+
+func journalKey(sequence uint64, transaction string) string {
+	return fmt.Sprintf("%020d/%s", sequence, transaction)
 }
 
 func prepareHash(line journalLine) (string, error) {

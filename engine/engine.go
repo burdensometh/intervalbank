@@ -29,6 +29,37 @@ func (e *Engine) Correct(request tx.GroupRequest) (tx.Result, error) {
 	return e.database.Commit(request)
 }
 
+// RegisterDeferred stores a correction group that cannot be published before
+// its maturity instant. It writes no fact rows and changes no audit root.
+func (e *Engine) RegisterDeferred(request tx.DeferredRequest) (tx.DeferredReceipt, error) {
+	return e.database.RegisterDeferred(request)
+}
+
+// ProcessDeferred publishes or blocks every group matured at now.
+func (e *Engine) ProcessDeferred(now int64) (tx.ProcessReport, error) {
+	return e.database.ProcessDue(now)
+}
+
+// CancelDeferred terminates a not-yet-active group.
+func (e *Engine) CancelDeferred(requestID string, at int64) (tx.DeferredReceipt, error) {
+	return e.database.CancelDeferred(requestID, at)
+}
+
+// ActivateDeferred manually resolves one mature or blocked group.
+func (e *Engine) ActivateDeferred(requestID string, now int64) (tx.DeferredReceipt, error) {
+	return e.database.ActivateDeferred(requestID, now)
+}
+
+// DeferredStatus reports one group by its original registration request id.
+func (e *Engine) DeferredStatus(requestID string) (tx.DeferredStatusReport, error) {
+	return e.database.DeferredStatus(requestID)
+}
+
+// DeferredRegistry lists every deferred group in a stable order.
+func (e *Engine) DeferredRegistry() tx.DeferredRegistryReport {
+	return e.database.DeferredRegistry()
+}
+
 func (e *Engine) Query(key string, validAt, recordedAt int64) (query.Result, error) {
 	return query.Point(e.database.Snapshot(), key, validAt, recordedAt)
 }
@@ -163,11 +194,15 @@ func (e *Engine) Stats() map[string]any {
 	state := e.database.DurableState()
 	keys := make(map[string]int)
 	current := 0
+	deferredByStatus := make(map[string]int)
 	for _, row := range state.Rows {
 		keys[row.Key]++
 		if row.Current() {
 			current++
 		}
+	}
+	for _, group := range state.Deferred {
+		deferredByStatus[string(group.Status)]++
 	}
 	names := make([]string, 0, len(keys))
 	for key := range keys {
@@ -178,6 +213,7 @@ func (e *Engine) Stats() map[string]any {
 		"sequence": state.Sequence, "last_recorded_at": state.LastRecordedAt,
 		"rows": len(state.Rows), "current_rows": current, "keys": names,
 		"audit_root": state.Ledger.Root(), "requests": len(state.Requests),
+		"deferred_groups": len(state.Deferred), "deferred_by_status": deferredByStatus,
 	}
 }
 

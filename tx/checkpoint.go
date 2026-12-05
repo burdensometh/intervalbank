@@ -83,5 +83,6 @@ func checkpointDigest(state DurableState) (string, error) {
 func emptyState() DurableState {
 	return DurableState{
 		Format: checkpointFormat, Ledger: *audit.NewLedger(), Requests: make(map[string]RequestRecord),
+		Deferred: make(map[string]DeferredGroup),
 	}
 }

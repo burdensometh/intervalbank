@@ -10,6 +10,8 @@ go run ./cmd/intervalbank -data ./var/demo < examples/session.jsonl
 
 Important operations are `correct`, `query`, `range`, `diff`, `history`, `verify`, `checkpoint`, `load_v1`, and `stats`. Intervals use signed integer instants and are half-open: `[from,to)`. Omit `to` for infinity. `recorded_at` must increase across new commits; retries with the same `request_id` and identical canonical input return the original receipt.
 
+A deferred correction group (`register_deferred`) is held apart from published facts until its maturity instant. Before then it is invisible to queries, audit proofs, and export fact rows; the ledger sequence and audit root do not move. `process_deferred` activates each mature group whose captured old-row conditions still hold, and parks the whole group as explicitly `blocked` (with no write) when the current record has drifted. Cancellation and activation are mutually exclusive terminal states, repeated scheduling and reopen never produce a second write, and an activated group is visible from its real publication instant while its original application time remains queryable. See `docs/protocol.md` for the full deferred lifecycle.
+
 The engine uses two independent read paths. Normal reads use the per-key interval index. `verify` and tests compare that path with an exhaustive evaluator which never asks the index for candidates. The journal supports deterministic interruptions after the durable prepare or commit marker; reopening applies only complete committed frames.
 
 Production packages are deliberately separated by responsibility:

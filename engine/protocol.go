@@ -37,6 +37,10 @@ type Command struct {
 	RowID         string           `json:"row_id,omitempty"`
 	Path          string           `json:"path,omitempty"`
 	Workload      WorkloadConfig   `json:"workload,omitempty"`
+	AppliedAt     int64            `json:"applied_at,omitempty"`
+	MaturesAt     int64            `json:"matures_at,omitempty"`
+	Now           int64            `json:"now,omitempty"`
+	GroupID       string           `json:"group_id,omitempty"`
 }
 
 type Response struct {
@@ -58,6 +62,29 @@ func (e *Engine) Execute(command Command) (any, error) {
 		}
 		request := tx.GroupRequest{RequestID: command.RequestID, RecordedAt: command.RecordedAt, ExpectedSeq: command.ExpectedSeq, Fault: command.Fault, Corrections: corrections}
 		return e.Correct(request)
+	case "register_deferred":
+		corrections := make([]write.Correction, 0, len(command.Corrections))
+		for idx, wire := range command.Corrections {
+			correction, err := MakeCorrection(wire.Key, wire.ValidFrom, wire.ValidTo, wire.Value, wire.Tombstone, wire.Reason, wire.Attributes)
+			if err != nil {
+				return nil, fmt.Errorf("correction %d: %w", idx, err)
+			}
+			corrections = append(corrections, correction)
+		}
+		return e.RegisterDeferred(tx.DeferredRequest{
+			RequestID: command.RequestID, AppliedAt: command.AppliedAt, MaturesAt: command.MaturesAt,
+			Corrections: corrections,
+		})
+	case "process_deferred":
+		return e.ProcessDeferred(command.Now)
+	case "cancel_deferred":
+		return e.CancelDeferred(command.RequestID, command.Now)
+	case "activate_deferred":
+		return e.ActivateDeferred(command.RequestID, command.Now)
+	case "deferred_status":
+		return e.DeferredStatus(command.RequestID)
+	case "deferred_registry":
+		return e.DeferredRegistry(), nil
 	case "query":
 		return e.Query(command.Key, command.ValidAt, command.RecordedAt)
 	case "query_reference":

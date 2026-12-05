@@ -12,6 +12,12 @@ type OperationSpec struct {
 func Catalog() []OperationSpec {
 	operations := []OperationSpec{
 		{Name: "correct", Mutating: true, Required: []string{"request_id", "recorded_at", "corrections"}, Description: "atomically apply one correction per key"},
+		{Name: "register_deferred", Mutating: true, Required: []string{"request_id", "applied_at", "matures_at", "corrections"}, Description: "register a correction group hidden until it matures and is processed"},
+		{Name: "process_deferred", Mutating: true, Required: []string{"now"}, Description: "publish mature deferred groups whose old-row conditions still hold, else block them"},
+		{Name: "cancel_deferred", Mutating: true, Required: []string{"request_id", "now"}, Description: "terminally cancel a pending or blocked deferred group"},
+		{Name: "activate_deferred", Mutating: true, Required: []string{"request_id", "now"}, Description: "manually publish one mature or blocked deferred group"},
+		{Name: "deferred_status", Required: []string{"request_id"}, Description: "report one deferred group's lifecycle state and original application time"},
+		{Name: "deferred_registry", Description: "list all deferred correction groups in stable order"},
 		{Name: "query", Required: []string{"key", "valid_at", "recorded_at"}, Description: "read one bitemporal point through the index"},
 		{Name: "query_reference", Required: []string{"key", "valid_at", "recorded_at"}, Description: "read one point by exhaustive row evaluation"},
 		{Name: "range", Required: []string{"key", "valid_from", "recorded_at"}, Description: "read visible valid-time segments"},

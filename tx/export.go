@@ -24,6 +24,7 @@ type ExportEnvelope struct {
 	Rows           []temporal.Row           `json:"rows"`
 	Ledger         audit.Ledger             `json:"ledger"`
 	Requests       map[string]RequestRecord `json:"requests"`
+	Deferred       map[string]DeferredGroup `json:"deferred,omitempty"`
 	AuditRoot      string                   `json:"audit_root"`
 	SnapshotDigest string                   `json:"snapshot_digest"`
 	EnvelopeDigest string                   `json:"envelope_digest"`
@@ -40,7 +41,7 @@ func (db *Database) Export(path string) (ExportEnvelope, error) {
 	envelope := ExportEnvelope{
 		Format: exportFormat, CreatedUnixNS: time.Now().UnixNano(), Sequence: state.Sequence,
 		LastRecordedAt: state.LastRecordedAt, Rows: state.Rows, Ledger: state.Ledger,
-		Requests: state.Requests, AuditRoot: state.Ledger.Root(), SnapshotDigest: snapshotDigest,
+		Requests: state.Requests, Deferred: state.Deferred, AuditRoot: state.Ledger.Root(), SnapshotDigest: snapshotDigest,
 	}
 	digest, err := exportDigest(envelope)
 	if err != nil {
@@ -128,6 +129,9 @@ func VerifyExport(envelope ExportEnvelope) error {
 	if err := idx.ValidateAgainst(envelope.Rows); err != nil {
 		return err
 	}
+	if err := validateDeferredRegistry(envelope.Deferred); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -147,7 +151,11 @@ func RestoreExport(directory string, envelope ExportEnvelope) (*Database, error)
 	}
 	state := DurableState{
 		Format: checkpointFormat, Sequence: envelope.Sequence, LastRecordedAt: envelope.LastRecordedAt,
-		Rows: temporal.CloneRows(envelope.Rows), Ledger: *envelope.Ledger.Clone(), Requests: cloneRequests(envelope.Requests),
+		Rows: temporal.CloneRows(envelope.Rows), Ledger: *envelope.Ledger.Clone(),
+		Requests: cloneRequests(envelope.Requests), Deferred: cloneDeferred(envelope.Deferred),
+	}
+	if state.Deferred == nil {
+		state.Deferred = make(map[string]DeferredGroup)
 	}
 	if _, err := writeCheckpoint(directory, state); err != nil {
 		return nil, err
@@ -166,6 +174,9 @@ func cloneExport(envelope ExportEnvelope) ExportEnvelope {
 	out.Rows = temporal.CloneRows(envelope.Rows)
 	out.Ledger = *envelope.Ledger.Clone()
 	out.Requests = cloneRequests(envelope.Requests)
+	if envelope.Deferred != nil {
+		out.Deferred = cloneDeferred(envelope.Deferred)
+	}
 	return out
 }
 
@@ -176,6 +187,8 @@ type ExportSummary struct {
 	Rows           int      `json:"rows"`
 	Keys           []string `json:"keys"`
 	Requests       int      `json:"requests"`
+	DeferredGroups int      `json:"deferred_groups"`
+	PendingGroups  int      `json:"pending_groups"`
 }
 
 func SummarizeExport(envelope ExportEnvelope) ExportSummary {
@@ -188,5 +201,15 @@ func SummarizeExport(envelope ExportEnvelope) ExportSummary {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	return ExportSummary{Sequence: envelope.Sequence, AuditRoot: envelope.AuditRoot, SnapshotDigest: envelope.SnapshotDigest, Rows: len(envelope.Rows), Keys: keys, Requests: len(envelope.Requests)}
+	pending := 0
+	for _, group := range envelope.Deferred {
+		if group.Status == DeferredPending || group.Status == DeferredBlocked {
+			pending++
+		}
+	}
+	return ExportSummary{
+		Sequence: envelope.Sequence, AuditRoot: envelope.AuditRoot, SnapshotDigest: envelope.SnapshotDigest,
+		Rows: len(envelope.Rows), Keys: keys, Requests: len(envelope.Requests),
+		DeferredGroups: len(envelope.Deferred), PendingGroups: pending,
+	}
 }

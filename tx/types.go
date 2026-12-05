@@ -78,10 +78,12 @@ type RequestRecord struct {
 type DurableState struct {
 	Format         string                   `json:"format"`
 	Sequence       uint64                   `json:"sequence"`
+	FrameNonce     uint64                   `json:"frame_nonce"`
 	LastRecordedAt int64                    `json:"last_recorded_at"`
 	Rows           []temporal.Row           `json:"rows"`
 	Ledger         audit.Ledger             `json:"ledger"`
 	Requests       map[string]RequestRecord `json:"requests"`
+	Deferred       map[string]DeferredGroup `json:"deferred,omitempty"`
 }
 
 func (s DurableState) Clone() DurableState {
@@ -92,6 +94,9 @@ func (s DurableState) Clone() DurableState {
 	for key, value := range s.Requests {
 		value.Result = value.Result.Clone()
 		out.Requests[key] = value
+	}
+	if s.Deferred != nil {
+		out.Deferred = cloneDeferred(s.Deferred)
 	}
 	return out
 }

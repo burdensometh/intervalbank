@@ -1,0 +1,9 @@
+{"op":"correct","request_id":"seed-price","recorded_at":100,"corrections":[{"key":"price/A","valid_from":0,"valid_to":100,"value":{"currency":"USD","amount":10},"reason":"initial contract"}]}
+{"op":"register_deferred","request_id":"future-rebate","applied_at":120,"matures_at":300,"corrections":[{"key":"price/A","valid_from":20,"valid_to":40,"value":{"currency":"USD","amount":7},"reason":"post-maturity rebate"}]}
+{"op":"query","key":"price/A","valid_at":30,"recorded_at":250}
+{"op":"deferred_status","request_id":"future-rebate"}
+{"op":"process_deferred","now":250}
+{"op":"process_deferred","now":300}
+{"op":"query","key":"price/A","valid_at":30,"recorded_at":300}
+{"op":"deferred_status","request_id":"future-rebate"}
+{"op":"verify"}
